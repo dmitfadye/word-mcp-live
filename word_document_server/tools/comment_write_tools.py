@@ -34,20 +34,20 @@ async def add_comment(
     filename = ensure_docx_extension(filename)
 
     if not os.path.exists(filename):
-        return json.dumps({"success": False, "error": f"Document {filename} does not exist"})
+        return json.dumps({"success": False, "error": f"Document {filename} does not exist"}, ensure_ascii=False)
 
     is_writeable, error_message = check_file_writeable(filename)
     if not is_writeable:
-        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"})
+        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"}, ensure_ascii=False)
 
     if not target_text:
-        return json.dumps({"success": False, "error": "target_text cannot be empty"})
+        return json.dumps({"success": False, "error": "target_text cannot be empty"}, ensure_ascii=False)
     if not comment_text:
-        return json.dumps({"success": False, "error": "comment_text cannot be empty"})
+        return json.dumps({"success": False, "error": "comment_text cannot be empty"}, ensure_ascii=False)
 
     try:
         async with get_file_lock(filename):
             result = add_comment_to_doc(filename, target_text, comment_text, author, initials)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
-        return json.dumps({"success": False, "error": f"Failed to add comment: {str(e)}"})
+        return json.dumps({"success": False, "error": f"Failed to add comment: {str(e)}"}, ensure_ascii=False)

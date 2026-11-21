@@ -3,36 +3,52 @@ Style-related functions for Word Document Server.
 """
 from docx.shared import Pt
 from docx.enum.style import WD_STYLE_TYPE
+from docx.styles.styles import StyleFactory
+
+
+def get_style_by_name(doc, style_name):
+    """Return a style by its exact XML name, bypassing python-docx's name mapping.
+
+    python-docx translates UI names such as "Heading 1" into the internal name
+    "heading 1" before looking them up. Documents produced by LibreOffice or by
+    older Word versions often store the style as "Heading 1" with a capital H,
+    so ``doc.styles["Heading 1"]`` raises KeyError even though the style exists.
+    Looking the style up by its raw ``w:name`` value avoids that, and prevents
+    the duplicate "heading 1" style that the old fallback created.
+    """
+    styles_el = doc.styles._element
+    style_el = styles_el.get_by_name(style_name)
+    if style_el is None and style_name != style_name.lower():
+        style_el = styles_el.get_by_name(style_name.lower())
+    return StyleFactory(style_el) if style_el is not None else None
 
 
 def ensure_heading_style(doc):
     """
-    Ensure Heading styles exist in the document.
+    Ensure Heading styles exist in the document without creating duplicates.
     
     Args:
         doc: Document object
     """
     for i in range(1, 10):  # Create Heading 1 through Heading 9
         style_name = f'Heading {i}'
+        if get_style_by_name(doc, style_name) is not None:
+            continue
+        # Create the style if it doesn't exist
         try:
-            # Try to access the style to see if it exists
-            style = doc.styles[style_name]
-        except KeyError:
-            # Create the style if it doesn't exist
-            try:
-                style = doc.styles.add_style(style_name, WD_STYLE_TYPE.PARAGRAPH)
-                if i == 1:
-                    style.font.size = Pt(16)
-                    style.font.bold = True
-                elif i == 2:
-                    style.font.size = Pt(14)
-                    style.font.bold = True
-                else:
-                    style.font.size = Pt(12)
-                    style.font.bold = True
-            except Exception:
-                # If style creation fails, we'll just use default formatting
-                pass
+            style = doc.styles.add_style(style_name, WD_STYLE_TYPE.PARAGRAPH)
+            if i == 1:
+                style.font.size = Pt(16)
+                style.font.bold = True
+            elif i == 2:
+                style.font.size = Pt(14)
+                style.font.bold = True
+            else:
+                style.font.size = Pt(12)
+                style.font.bold = True
+        except Exception:
+            # If style creation fails, we'll just use default formatting
+            pass
 
 
 def ensure_table_style(doc):

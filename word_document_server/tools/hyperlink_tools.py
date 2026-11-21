@@ -34,23 +34,23 @@ async def manage_hyperlinks(
     filename = ensure_docx_extension(filename)
 
     if not os.path.exists(filename):
-        return json.dumps({"success": False, "error": f"Document {filename} does not exist"})
+        return json.dumps({"success": False, "error": f"Document {filename} does not exist"}, ensure_ascii=False)
 
     is_writeable, error_message = check_file_writeable(filename)
     if not is_writeable:
-        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"})
+        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"}, ensure_ascii=False)
 
     if action == "add":
         if not text:
-            return json.dumps({"success": False, "error": "text cannot be empty"})
+            return json.dumps({"success": False, "error": "text cannot be empty"}, ensure_ascii=False)
         if not url:
-            return json.dumps({"success": False, "error": "url cannot be empty"})
+            return json.dumps({"success": False, "error": "url cannot be empty"}, ensure_ascii=False)
 
         try:
             async with get_file_lock(filename):
                 result = add_hyperlink_to_doc(filename, text, url, paragraph_index)
             return json.dumps(result, ensure_ascii=False, indent=2)
         except Exception as e:
-            return json.dumps({"success": False, "error": f"Failed to add hyperlink: {str(e)}"})
+            return json.dumps({"success": False, "error": f"Failed to add hyperlink: {str(e)}"}, ensure_ascii=False)
     else:
-        return json.dumps({"success": False, "error": f"Unknown action: {action}. Supported: 'add'"})
+        return json.dumps({"success": False, "error": f"Unknown action: {action}. Supported: 'add'"}, ensure_ascii=False)

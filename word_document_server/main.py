@@ -2023,6 +2023,17 @@ def run_server():
 
     # Register all tools
     register_tools()
+
+    # The word_live_* tools drive Microsoft Word through COM (Windows) or JXA
+    # (macOS). On other platforms they cannot work, so drop them from the
+    # catalog instead of shipping 45 unusable tools to the model.
+    if sys.platform not in ("win32", "darwin"):
+        try:
+            for _tool in asyncio.run(mcp.list_tools()):
+                if _tool.name.startswith("word_live_") or _tool.name == "word_screen_capture":
+                    mcp._local_provider.remove_tool(_tool.name)
+        except Exception as _e:
+            print(f"Could not filter live tools: {_e}", file=sys.stderr)
     
     # Print startup information
     transport_type = config['transport']

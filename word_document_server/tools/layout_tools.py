@@ -103,10 +103,10 @@ async def set_page_layout(
             "success": True,
             "section": section_index,
             "changes": changes,
-        })
+        }, ensure_ascii=False)
 
     except Exception as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
 async def add_header_footer(
@@ -166,10 +166,10 @@ async def add_header_footer(
                 added.append("footer")
 
             doc.save(filename)
-        return json.dumps({"success": True, "added": added, "section": section_index})
+        return json.dumps({"success": True, "added": added, "section": section_index}, ensure_ascii=False)
 
     except Exception as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
 def _add_field(paragraph, field_code: str):
@@ -253,10 +253,10 @@ async def add_page_numbers(
             "position": position,
             "alignment": alignment,
             "include_total": include_total,
-        })
+        }, ensure_ascii=False)
 
     except Exception as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
 async def add_section_break(
@@ -299,10 +299,10 @@ async def add_section_break(
             "success": True,
             "break_type": break_type,
             "total_sections": total_sections,
-        })
+        }, ensure_ascii=False)
 
     except Exception as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
 async def set_paragraph_spacing(
@@ -382,10 +382,10 @@ async def set_paragraph_spacing(
         return json.dumps({
             "success": True,
             "paragraphs_affected": count,
-        })
+        }, ensure_ascii=False)
 
     except Exception as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
 async def add_bookmark(
@@ -436,10 +436,10 @@ async def add_bookmark(
             "success": True,
             "bookmark_name": bookmark_name,
             "paragraph_index": paragraph_index,
-        })
+        }, ensure_ascii=False)
 
     except Exception as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
 async def add_watermark(
@@ -539,7 +539,7 @@ async def add_watermark(
             "font_size": font_size,
             "color": font_color,
             "rotation": rotation,
-        })
+        }, ensure_ascii=False)
 
     except Exception as e:
-        return json.dumps({"error": str(e)})
+        return json.dumps({"error": str(e)}, ensure_ascii=False)

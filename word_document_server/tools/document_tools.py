@@ -60,7 +60,7 @@ async def get_document_info(filename: str) -> str:
     
     try:
         properties = get_document_properties(filename)
-        return json.dumps(properties, indent=2)
+        return json.dumps(properties, indent=2, ensure_ascii=False)
     except Exception as e:
         return f"Failed to get document info: {str(e)}"
 
@@ -90,7 +90,7 @@ async def get_document_outline(filename: str) -> str:
     filename = ensure_docx_extension(filename)
     
     structure = get_document_structure(filename)
-    return json.dumps(structure, indent=2)
+    return json.dumps(structure, indent=2, ensure_ascii=False)
 
 
 async def list_available_documents(directory: str = ".") -> str:

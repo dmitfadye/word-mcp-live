@@ -265,7 +265,7 @@ def track_replace_in_doc(
 
             if after_text:
                 after_rpr = _get_run_rpr(last_run_elem) if last_run_elem != first_run_elem else rpr
-                after_run = _make_run(after_text, after_rpr or rpr)
+                after_run = _make_run(after_text, after_rpr if after_rpr is not None else rpr)
                 parent.insert(insert_idx + offset, after_run)
 
             replacements += 1
@@ -424,7 +424,7 @@ def track_delete_in_doc(
 
             if after_text:
                 after_rpr = _get_run_rpr(last_run_elem) if last_run_elem != first_run_elem else rpr
-                after_run = _make_run(after_text, after_rpr or rpr)
+                after_run = _make_run(after_text, after_rpr if after_rpr is not None else rpr)
                 parent.insert(insert_idx + offset, after_run)
 
             deletions += 1

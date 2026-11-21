@@ -33,7 +33,7 @@ async def get_all_comments(filename: str) -> str:
         return json.dumps({
             'success': False,
             'error': f'Document {filename} does not exist'
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
     
     try:
         # Load the document
@@ -47,13 +47,13 @@ async def get_all_comments(filename: str) -> str:
             'success': True,
             'comments': comments,
             'total_comments': len(comments)
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
         
     except Exception as e:
         return json.dumps({
             'success': False,
             'error': f'Failed to extract comments: {str(e)}'
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
 
 
 async def get_comments_by_author(filename: str, author: str) -> str:
@@ -73,13 +73,13 @@ async def get_comments_by_author(filename: str, author: str) -> str:
         return json.dumps({
             'success': False,
             'error': f'Document {filename} does not exist'
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
     
     if not author or not author.strip():
         return json.dumps({
             'success': False,
             'error': 'Author name cannot be empty'
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
     
     try:
         # Load the document
@@ -97,13 +97,13 @@ async def get_comments_by_author(filename: str, author: str) -> str:
             'author': author,
             'comments': author_comments,
             'total_comments': len(author_comments)
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
         
     except Exception as e:
         return json.dumps({
             'success': False,
             'error': f'Failed to extract comments: {str(e)}'
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
 
 
 async def get_comments_for_paragraph(filename: str, paragraph_index: int) -> str:
@@ -123,13 +123,13 @@ async def get_comments_for_paragraph(filename: str, paragraph_index: int) -> str
         return json.dumps({
             'success': False,
             'error': f'Document {filename} does not exist'
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
     
     if paragraph_index < 0:
         return json.dumps({
             'success': False,
             'error': 'Paragraph index must be non-negative'
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
     
     try:
         # Load the document
@@ -140,7 +140,7 @@ async def get_comments_for_paragraph(filename: str, paragraph_index: int) -> str
             return json.dumps({
                 'success': False,
                 'error': f'Paragraph index {paragraph_index} is out of range. Document has {len(doc.paragraphs)} paragraphs.'
-            }, indent=2)
+            }, indent=2, ensure_ascii=False)
         
         # Extract all comments
         all_comments = extract_all_comments(doc)
@@ -159,10 +159,10 @@ async def get_comments_for_paragraph(filename: str, paragraph_index: int) -> str
             'paragraph_text': paragraph_text,
             'comments': para_comments,
             'total_comments': len(para_comments)
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)
         
     except Exception as e:
         return json.dumps({
             'success': False,
             'error': f'Failed to extract comments: {str(e)}'
-        }, indent=2)
+        }, indent=2, ensure_ascii=False)

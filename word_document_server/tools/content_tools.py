@@ -13,7 +13,7 @@ from word_document_server.utils.document_utils import get_effective_text
 
 from word_document_server.utils.file_utils import check_file_writeable, ensure_docx_extension, get_file_lock
 from word_document_server.utils.document_utils import find_and_replace_text, insert_header_near_text, insert_numbered_list_near_text, insert_line_or_paragraph_near_text, replace_paragraph_block_below_header, replace_block_between_manual_anchors
-from word_document_server.core.styles import ensure_heading_style, ensure_table_style
+from word_document_server.core.styles import ensure_heading_style, ensure_table_style, get_style_by_name
 
 
 async def add_heading(filename: str, text: str, level: int = 1,
@@ -60,9 +60,17 @@ async def add_heading(filename: str, text: str, level: int = 1,
             # Ensure heading styles exist
             ensure_heading_style(doc)
 
+            # Resolve the existing style by its raw XML name first. Documents
+            # produced by LibreOffice or older Word versions store "Heading 1"
+            # with a capital H, which python-docx's own lookup cannot find.
+            heading_style = get_style_by_name(doc, f"Heading {level}")
+
             # Try to add heading with style
             try:
-                heading = doc.add_heading(text, level=level)
+                if heading_style is not None:
+                    heading = doc.add_paragraph(text, style=heading_style)
+                else:
+                    heading = doc.add_heading(text, level=level)
             except Exception as style_error:
                 # If style-based approach fails, use direct formatting
                 heading = doc.add_paragraph(text)

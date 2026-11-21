@@ -33,7 +33,7 @@ async def get_paragraph_text_from_document(filename: str, paragraph_index: int) 
     
     try:
         result = get_paragraph_text(filename, paragraph_index)
-        return json.dumps(result, indent=2)
+        return json.dumps(result, indent=2, ensure_ascii=False)
     except Exception as e:
         return f"Failed to get paragraph text: {str(e)}"
 
@@ -58,7 +58,7 @@ async def find_text_in_document(filename: str, text_to_find: str, match_case: bo
     try:
         
         result = find_text(filename, text_to_find, match_case, whole_word)
-        return json.dumps(result, indent=2)
+        return json.dumps(result, indent=2, ensure_ascii=False)
     except Exception as e:
         return f"Failed to search for text: {str(e)}"
 

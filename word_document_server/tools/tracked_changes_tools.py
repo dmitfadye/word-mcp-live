@@ -44,21 +44,21 @@ async def track_replace(
     filename = ensure_docx_extension(filename)
 
     if not os.path.exists(filename):
-        return json.dumps({"success": False, "error": f"Document {filename} does not exist"})
+        return json.dumps({"success": False, "error": f"Document {filename} does not exist"}, ensure_ascii=False)
 
     is_writeable, error_message = check_file_writeable(filename)
     if not is_writeable:
-        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"})
+        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"}, ensure_ascii=False)
 
     if not old_text:
-        return json.dumps({"success": False, "error": "old_text cannot be empty"})
+        return json.dumps({"success": False, "error": "old_text cannot be empty"}, ensure_ascii=False)
 
     try:
         async with get_file_lock(filename):
             result = track_replace_in_doc(filename, old_text, new_text, author)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
-        return json.dumps({"success": False, "error": f"Failed to track replace: {str(e)}"})
+        return json.dumps({"success": False, "error": f"Failed to track replace: {str(e)}"}, ensure_ascii=False)
 
 
 async def track_insert(
@@ -82,23 +82,23 @@ async def track_insert(
     filename = ensure_docx_extension(filename)
 
     if not os.path.exists(filename):
-        return json.dumps({"success": False, "error": f"Document {filename} does not exist"})
+        return json.dumps({"success": False, "error": f"Document {filename} does not exist"}, ensure_ascii=False)
 
     is_writeable, error_message = check_file_writeable(filename)
     if not is_writeable:
-        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"})
+        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"}, ensure_ascii=False)
 
     if not after_text:
-        return json.dumps({"success": False, "error": "after_text cannot be empty"})
+        return json.dumps({"success": False, "error": "after_text cannot be empty"}, ensure_ascii=False)
     if not insert_text:
-        return json.dumps({"success": False, "error": "insert_text cannot be empty"})
+        return json.dumps({"success": False, "error": "insert_text cannot be empty"}, ensure_ascii=False)
 
     try:
         async with get_file_lock(filename):
             result = track_insert_in_doc(filename, after_text, insert_text, author)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
-        return json.dumps({"success": False, "error": f"Failed to track insert: {str(e)}"})
+        return json.dumps({"success": False, "error": f"Failed to track insert: {str(e)}"}, ensure_ascii=False)
 
 
 async def track_delete(
@@ -120,21 +120,21 @@ async def track_delete(
     filename = ensure_docx_extension(filename)
 
     if not os.path.exists(filename):
-        return json.dumps({"success": False, "error": f"Document {filename} does not exist"})
+        return json.dumps({"success": False, "error": f"Document {filename} does not exist"}, ensure_ascii=False)
 
     is_writeable, error_message = check_file_writeable(filename)
     if not is_writeable:
-        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"})
+        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"}, ensure_ascii=False)
 
     if not text:
-        return json.dumps({"success": False, "error": "text cannot be empty"})
+        return json.dumps({"success": False, "error": "text cannot be empty"}, ensure_ascii=False)
 
     try:
         async with get_file_lock(filename):
             result = track_delete_in_doc(filename, text, author)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
-        return json.dumps({"success": False, "error": f"Failed to track delete: {str(e)}"})
+        return json.dumps({"success": False, "error": f"Failed to track delete: {str(e)}"}, ensure_ascii=False)
 
 
 async def list_tracked_changes(filename: str) -> str:
@@ -149,13 +149,13 @@ async def list_tracked_changes(filename: str) -> str:
     filename = ensure_docx_extension(filename)
 
     if not os.path.exists(filename):
-        return json.dumps({"success": False, "error": f"Document {filename} does not exist"})
+        return json.dumps({"success": False, "error": f"Document {filename} does not exist"}, ensure_ascii=False)
 
     try:
         result = list_tracked_changes_in_doc(filename)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
-        return json.dumps({"success": False, "error": f"Failed to list tracked changes: {str(e)}"})
+        return json.dumps({"success": False, "error": f"Failed to list tracked changes: {str(e)}"}, ensure_ascii=False)
 
 
 async def accept_tracked_changes(
@@ -176,18 +176,18 @@ async def accept_tracked_changes(
     filename = ensure_docx_extension(filename)
 
     if not os.path.exists(filename):
-        return json.dumps({"success": False, "error": f"Document {filename} does not exist"})
+        return json.dumps({"success": False, "error": f"Document {filename} does not exist"}, ensure_ascii=False)
 
     is_writeable, error_message = check_file_writeable(filename)
     if not is_writeable:
-        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"})
+        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"}, ensure_ascii=False)
 
     try:
         async with get_file_lock(filename):
             result = accept_tracked_changes_in_doc(filename, author, change_ids)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
-        return json.dumps({"success": False, "error": f"Failed to accept tracked changes: {str(e)}"})
+        return json.dumps({"success": False, "error": f"Failed to accept tracked changes: {str(e)}"}, ensure_ascii=False)
 
 
 async def reject_tracked_changes(
@@ -208,15 +208,15 @@ async def reject_tracked_changes(
     filename = ensure_docx_extension(filename)
 
     if not os.path.exists(filename):
-        return json.dumps({"success": False, "error": f"Document {filename} does not exist"})
+        return json.dumps({"success": False, "error": f"Document {filename} does not exist"}, ensure_ascii=False)
 
     is_writeable, error_message = check_file_writeable(filename)
     if not is_writeable:
-        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"})
+        return json.dumps({"success": False, "error": f"Cannot modify document: {error_message}"}, ensure_ascii=False)
 
     try:
         async with get_file_lock(filename):
             result = reject_tracked_changes_in_doc(filename, author, change_ids)
         return json.dumps(result, ensure_ascii=False, indent=2)
     except Exception as e:
-        return json.dumps({"success": False, "error": f"Failed to reject tracked changes: {str(e)}"})
+        return json.dumps({"success": False, "error": f"Failed to reject tracked changes: {str(e)}"}, ensure_ascii=False)
