@@ -5,9 +5,12 @@ These tools add various types of content to Word documents,
 including headings, paragraphs, tables, images, and page breaks.
 """
 import os
+import re
 from typing import List, Optional, Dict, Any
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 
 from word_document_server.utils.document_utils import get_effective_text
 
@@ -318,12 +321,91 @@ async def add_page_break(filename: str) -> str:
         return f"Failed to add page break: {str(e)}"
 
 
+def _heading_level_of(paragraph):
+    """Return heading level 1-9 for a paragraph, or None if not a heading."""
+    try:
+        style = paragraph.style
+    except Exception:
+        return None
+    if style is None:
+        return None
+    for candidate in (getattr(style, 'name', None), getattr(style, 'style_id', None)):
+        if not candidate:
+            continue
+        m = re.match(r'^heading\s*(\d+)$', str(candidate), re.IGNORECASE)
+        if m:
+            level = int(m.group(1))
+            if 1 <= level <= 9:
+                return level
+    return None
+
+
+def _has_toc_field(body_el) -> bool:
+    for instr in body_el.iter(qn('w:instrText')):
+        text = (instr.text or '').strip()
+        if text.upper().startswith('TOC'):
+            return True
+    return False
+
+
+def _build_toc_field_paragraph(max_level: int):
+    """Build a <w:p> containing a real Word TOC field (complex field)."""
+    p = OxmlElement('w:p')
+    xml_space = '{http://www.w3.org/XML/1998/namespace}space'
+
+    def _run():
+        r = OxmlElement('w:r')
+        p.append(r)
+        return r
+
+    begin = OxmlElement('w:fldChar')
+    begin.set(qn('w:fldCharType'), 'begin')
+    begin.set(qn('w:dirty'), 'true')
+    _run().append(begin)
+
+    instr = OxmlElement('w:instrText')
+    instr.set(xml_space, 'preserve')
+    instr.text = f' TOC \\o "1-{max_level}" \\h \\z \\u '
+    _run().append(instr)
+
+    separate = OxmlElement('w:fldChar')
+    separate.set(qn('w:fldCharType'), 'separate')
+    _run().append(separate)
+
+    placeholder_run = _run()
+    placeholder_t = OxmlElement('w:t')
+    placeholder_t.set(xml_space, 'preserve')
+    placeholder_t.text = ('Table of contents will appear here. '
+                          'Update the field (F9 / right-click > Update Field) to generate it.')
+    placeholder_run.append(placeholder_t)
+
+    end = OxmlElement('w:fldChar')
+    end.set(qn('w:fldCharType'), 'end')
+    _run().append(end)
+    return p
+
+
+def _build_page_break_paragraph():
+    p = OxmlElement('w:p')
+    r = OxmlElement('w:r')
+    br = OxmlElement('w:br')
+    br.set(qn('w:type'), 'page')
+    r.append(br)
+    p.append(r)
+    return p
+
+
 async def add_table_of_contents(filename: str, title: str = "Table of Contents", max_level: int = 3) -> str:
     """Add a table of contents to a Word document based on heading styles.
-    
+
+    Inserts a real Word TOC field (``TOC \\o "1-N" \\h \\z \\u``) at the top of
+    the document non-destructively: existing content, tables, images, headers
+    and footers are preserved. The field is marked dirty and ``w:updateFields``
+    is enabled so Word refreshes the entries on open.
+
     Args:
         filename: Path to the Word document
-        title: Optional title for the table of contents
+        title: Optional heading above the TOC (empty string for none)
         max_level: Maximum heading level to include (1-9)
     """
     filename = ensure_docx_extension(filename)
@@ -338,72 +420,62 @@ async def add_table_of_contents(filename: str, title: str = "Table of Contents",
     
     try:
         # Ensure max_level is within valid range
-        max_level = max(1, min(max_level, 9))
+        max_level = max(1, min(int(max_level), 9))
 
         async with get_file_lock(filename):
             doc = Document(filename)
+            body = doc.element.body
 
-            # Collect headings and their positions
+            if _has_toc_field(body):
+                return f"Document {filename} already contains a table of contents field."
+
+            # Collect headings
             headings = []
-            for i, paragraph in enumerate(doc.paragraphs):
-                # Check if paragraph style is a heading
-                if paragraph.style and paragraph.style.name.startswith('Heading '):
-                    try:
-                        # Extract heading level from style name
-                        level = int(paragraph.style.name.split(' ')[1])
-                        if level <= max_level:
-                            headings.append({
-                                'level': level,
-                                'text': get_effective_text(paragraph),
-                                'position': i
-                            })
-                    except (ValueError, IndexError):
-                        # Skip if heading level can't be determined
-                        pass
+            for paragraph in doc.paragraphs:
+                level = _heading_level_of(paragraph)
+                if level is not None and level <= max_level:
+                    headings.append((level, get_effective_text(paragraph)))
 
             if not headings:
                 return f"No headings found in document {filename}. Table of contents not created."
 
-            # Create a new document with the TOC
-            toc_doc = Document()
-
-            # Add title
+            insert_at = 0
             if title:
-                toc_doc.add_heading(title, level=1)
+                title_para = doc.add_paragraph()
+                style = get_style_by_name(doc, 'TOC Heading')
+                if style is not None:
+                    title_para.style = style
+                else:
+                    run = title_para.add_run(title)
+                    run.bold = True
+                    run.font.size = Pt(14)
+                if style is not None:
+                    title_para.add_run(title)
+                body.insert(insert_at, title_para._p)
+                insert_at += 1
 
-            # Add TOC entries
-            for heading in headings:
-                # Indent based on level (using tab characters)
-                indent = '    ' * (heading['level'] - 1)
-                toc_doc.add_paragraph(f"{indent}{heading['text']}")
+            toc_p = _build_toc_field_paragraph(max_level)
+            body.insert(insert_at, toc_p)
+            insert_at += 1
 
-            # Add page break
-            toc_doc.add_page_break()
+            body.insert(insert_at, _build_page_break_paragraph())
 
-            # Get content from original document
-            for paragraph in doc.paragraphs:
-                p = toc_doc.add_paragraph(paragraph.text)
-                # Copy style if possible
-                try:
-                    if paragraph.style:
-                        p.style = paragraph.style.name
-                except:
-                    pass
+            # Ask Word to refresh fields on open.
+            try:
+                settings_el = doc.settings.element
+                uf = settings_el.find(qn('w:updateFields'))
+                if uf is None:
+                    uf = OxmlElement('w:updateFields')
+                    settings_el.append(uf)
+                uf.set(qn('w:val'), 'true')
+            except Exception:
+                pass
 
-            # Copy tables
-            for table in doc.tables:
-                # Create a new table with the same dimensions
-                new_table = toc_doc.add_table(rows=len(table.rows), cols=len(table.columns))
-                # Copy cell contents
-                for i, row in enumerate(table.rows):
-                    for j, cell in enumerate(row.cells):
-                        for paragraph in cell.paragraphs:
-                            new_table.cell(i, j).text = paragraph.text
+            doc.save(filename)
 
-            # Save the new document with TOC
-            toc_doc.save(filename)
-
-        return f"Table of contents with {len(headings)} entries added to {filename}"
+        return (f"Table of contents field added to {filename} "
+                f"({len(headings)} heading(s), max level {max_level}). "
+                f"Open in Word and update the field (F9) if entries are not shown automatically.")
     except Exception as e:
         return f"Failed to add table of contents: {str(e)}"
 
@@ -447,13 +519,20 @@ async def delete_paragraph(filename: str, paragraph_index: int) -> str:
 
 async def search_and_replace(filename: str, find_text: str, replace_text: str) -> str:
     """Search for text and replace all occurrences.
-    
+
+    Matches may span multiple runs inside a paragraph; surrounding run
+    formatting and tracked-change wrappers are preserved. TOC paragraphs are
+    skipped. Returns the number of occurrences replaced.
+
     Args:
         filename: Path to the Word document
         find_text: Text to search for
         replace_text: Text to replace with
     """
     filename = ensure_docx_extension(filename)
+
+    if not find_text:
+        return "Search text cannot be empty."
     
     if not os.path.exists(filename):
         return f"Document {filename} does not exist"

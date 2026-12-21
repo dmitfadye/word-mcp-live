@@ -5,7 +5,9 @@ Cross-platform tools using python-docx for section-level and page-level operatio
 
 import json
 import os
+import re
 from typing import Optional
+from xml.sax.saxutils import quoteattr
 
 from docx import Document
 from docx.shared import Pt, Inches, Cm, Emu
@@ -109,6 +111,39 @@ async def set_page_layout(
         return json.dumps({"error": str(e)}, ensure_ascii=False)
 
 
+_HEADER_FOOTER_OBJECT_TAGS = {
+    qn('w:fldChar'), qn('w:fldSimple'), qn('w:instrText'),
+    qn('w:drawing'), qn('w:pict'), qn('w:object'),
+}
+
+
+def _paragraph_has_fields_or_drawings(paragraph) -> bool:
+    return any(el.tag in _HEADER_FOOTER_OBJECT_TAGS for el in paragraph._p.iter())
+
+
+def _set_header_footer_text(target, text: str, alignment: str) -> None:
+    """Set text in a header/footer without deleting field or drawing paragraphs.
+
+    Reuses the first plain (non-field, non-drawing) paragraph, or appends a new
+    one when every existing paragraph holds fields (e.g. a PAGE number) or
+    drawings. This lets add_header_footer be called after add_page_numbers
+    without destroying the page-number paragraph.
+    """
+    plain_paragraph = None
+    for paragraph in target.paragraphs:
+        if not _paragraph_has_fields_or_drawings(paragraph):
+            plain_paragraph = paragraph
+            break
+
+    if plain_paragraph is None:
+        plain_paragraph = target.add_paragraph()
+
+    plain_paragraph.clear()
+    plain_paragraph.add_run(text)
+    plain_paragraph.alignment = _ALIGN_MAP.get(
+        alignment.lower(), WD_ALIGN_PARAGRAPH.CENTER)
+
+
 async def add_header_footer(
     filename: str,
     section_index: int = 0,
@@ -117,7 +152,7 @@ async def add_header_footer(
     header_alignment: str = "center",
     footer_alignment: str = "center",
 ) -> str:
-    """Add header and/or footer text to a document section.
+    """Add or update header/footer text while preserving fields and drawings.
 
     Args:
         filename: Path to the Word document.
@@ -147,22 +182,13 @@ async def add_header_footer(
             if header_text is not None:
                 header = section.header
                 header.is_linked_to_previous = False
-                # Clear existing and add new
-                for p in header.paragraphs:
-                    p.clear()
-                p = header.paragraphs[0] if header.paragraphs else header.add_paragraph()
-                p.text = header_text
-                p.alignment = _ALIGN_MAP.get(header_alignment.lower(), WD_ALIGN_PARAGRAPH.CENTER)
+                _set_header_footer_text(header, header_text, header_alignment)
                 added.append("header")
 
             if footer_text is not None:
                 footer = section.footer
                 footer.is_linked_to_previous = False
-                for p in footer.paragraphs:
-                    p.clear()
-                p = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
-                p.text = footer_text
-                p.alignment = _ALIGN_MAP.get(footer_alignment.lower(), WD_ALIGN_PARAGRAPH.CENTER)
+                _set_header_footer_text(footer, footer_text, footer_alignment)
                 added.append("footer")
 
             doc.save(filename)
@@ -469,19 +495,67 @@ async def add_watermark(
         return f"Cannot modify document: {err}"
 
     try:
+        font_size = int(font_size)
+        rotation = int(rotation)
+        section_index = int(section_index)
+    except (TypeError, ValueError):
+        return json.dumps({"error": "font_size, rotation and section_index must be integers"}, ensure_ascii=False)
+    if not text or not str(text).strip():
+        return json.dumps({"error": "Watermark text cannot be empty"}, ensure_ascii=False)
+    color_hex = str(font_color).strip().lstrip('#')
+    if not re.fullmatch(r'[0-9A-Fa-f]{6}', color_hex):
+        return json.dumps({"error": "font_color must be a 6-digit hex color like 'C0C0C0'"}, ensure_ascii=False)
+    font_color = color_hex.upper()
+
+    try:
         async with get_file_lock(filename):
             doc = Document(filename)
-            if section_index >= len(doc.sections):
+            if section_index < 0 or section_index >= len(doc.sections):
                 return f"Section {section_index} does not exist."
 
             section = doc.sections[section_index]
             header = section.header
             header.is_linked_to_previous = False
 
-            # Build a VML shape for the watermark
-            # The shape is placed in a paragraph inside the header
+            # Remove previously inserted watermarks so repeated calls don't stack.
+            V_NS = "urn:schemas-microsoft-com:vml"
+            W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            v_shape_tag = f"{{{V_NS}}}shape"
+            w_pict_tag = f"{{{W_NS}}}pict"
+            w_run_tag = f"{{{W_NS}}}r"
+            w_rpr_tag = f"{{{W_NS}}}rPr"
+
+            def _is_watermark_shape(el):
+                if el.tag != v_shape_tag:
+                    return False
+                sid = el.get("id") or ""
+                return (sid.startswith("PowerPlusWaterMarkObject") or
+                        (el.get("type") or "") == "#_x0000_t136")
+
+            for pict in list(header._element.iter(w_pict_tag)):
+                if not any(_is_watermark_shape(s) for s in pict.iter(v_shape_tag)):
+                    continue
+                pict_parent = pict.getparent()
+                if pict_parent is None:
+                    continue
+                if pict_parent.tag == w_run_tag:
+                    pict_parent.remove(pict)
+                    if (all(ch.tag == w_rpr_tag for ch in pict_parent)
+                            and pict_parent.getparent() is not None):
+                        pict_parent.getparent().remove(pict_parent)
+                else:
+                    pict_parent.remove(pict)
+
+            # Build a VML shape for the watermark. Namespace declarations are
+            # written explicitly on the root element because python-docx's
+            # nsdecls() doesn't know the VML/Office/w10 prefixes. User text is
+            # escaped through quoteattr().
             watermark_xml = (
-                f'<w:r {nsdecls("w", "v", "o", "w10")}>'
+                f'<w:r'
+                f' xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+                f' xmlns:v="urn:schemas-microsoft-com:vml"'
+                f' xmlns:o="urn:schemas-microsoft-com:office:office"'
+                f' xmlns:w10="urn:schemas-microsoft-com:office:word">'
                 f'  <w:rPr><w:noProof/></w:rPr>'
                 f'  <w:pict>'
                 f'    <v:shapetype id="_x0000_t136" coordsize="21600,21600"'
@@ -521,8 +595,8 @@ async def add_watermark(
                 f'      o:allowincell="f"'
                 f'      fillcolor="#{font_color}" stroked="f">'
                 f'      <v:fill opacity=".5"/>'
-                f'      <v:textpath style="font-family:&quot;Calibri&quot;;font-size:{font_size}pt"'
-                f'        string="{text}"/>'
+                f'      <v:textpath style={quoteattr("font-family:\"Calibri\";font-size:%dpt" % font_size)}'
+                f'        string={quoteattr(str(text))}/>'
                 f'      <w10:wrap anchorx="margin" anchory="margin"/>'
                 f'    </v:shape>'
                 f'  </w:pict>'

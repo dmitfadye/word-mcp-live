@@ -139,15 +139,21 @@ async def copy_document(source_filename: str, destination_filename: Optional[str
 
 
 async def merge_documents(target_filename: str, source_filenames: List[str], add_page_breaks: bool = True) -> str:
-    """Merge multiple Word documents into a single document.
-    
+    """Merge Word documents while preserving OOXML structure and formatting.
+
+    Body elements are copied as XML in order, so tables stay in place and run
+    formatting, styles, lists, images, hyperlinks, bookmarks and real
+    footnotes/endnotes are preserved. The target starts from the first source,
+    so its section layout, theme and headers/footers are kept; headers/footers
+    and page setup of later documents are not copied.
+
     Args:
-        target_filename: Path to the target document (will be created or overwritten)
+        target_filename: Path to the target document (created or overwritten)
         source_filenames: List of paths to source documents to merge
         add_page_breaks: If True, add page breaks between documents
     """
-    from word_document_server.core.tables import copy_table
-    
+    from word_document_server.core.merge import merge_documents_ooxml
+
     target_filename = ensure_docx_extension(target_filename)
     
     # Check if target file is writeable
@@ -157,61 +163,18 @@ async def merge_documents(target_filename: str, source_filenames: List[str], add
     
     # Validate all source documents exist
     missing_files = []
+    source_paths = []
     for filename in source_filenames:
         doc_filename = ensure_docx_extension(filename)
+        source_paths.append(doc_filename)
         if not os.path.exists(doc_filename):
             missing_files.append(doc_filename)
     
     if missing_files:
         return f"Cannot merge documents. The following source files do not exist: {', '.join(missing_files)}"
     
-    try:
-        # Create a new document for the merged result
-        target_doc = Document()
-        
-        # Process each source document
-        for i, filename in enumerate(source_filenames):
-            doc_filename = ensure_docx_extension(filename)
-            source_doc = Document(doc_filename)
-            
-            # Add page break between documents (except before the first one)
-            if add_page_breaks and i > 0:
-                target_doc.add_page_break()
-            
-            # Copy all paragraphs
-            for paragraph in source_doc.paragraphs:
-                # Create a new paragraph with the same text and style
-                new_paragraph = target_doc.add_paragraph(paragraph.text)
-                new_paragraph.style = target_doc.styles['Normal']  # Default style
-                
-                # Try to match the style if possible
-                try:
-                    if paragraph.style and paragraph.style.name in target_doc.styles:
-                        new_paragraph.style = target_doc.styles[paragraph.style.name]
-                except:
-                    pass
-                
-                # Copy run formatting
-                for i, run in enumerate(paragraph.runs):
-                    if i < len(new_paragraph.runs):
-                        new_run = new_paragraph.runs[i]
-                        # Copy basic formatting
-                        new_run.bold = run.bold
-                        new_run.italic = run.italic
-                        new_run.underline = run.underline
-                        # Font size if specified
-                        if run.font.size:
-                            new_run.font.size = run.font.size
-            
-            # Copy all tables
-            for table in source_doc.tables:
-                copy_table(table, target_doc)
-        
-        # Save the merged document
-        target_doc.save(target_filename)
-        return f"Successfully merged {len(source_filenames)} documents into {target_filename}"
-    except Exception as e:
-        return f"Failed to merge documents: {str(e)}"
+    return merge_documents_ooxml(
+        target_filename, source_paths, add_page_breaks=add_page_breaks)
 
 
 async def get_document_xml_tool(filename: str) -> str:

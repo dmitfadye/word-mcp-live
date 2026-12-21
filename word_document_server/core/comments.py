@@ -11,6 +11,126 @@ from docx.document import Document as DocumentType
 from docx.text.paragraph import Paragraph
 
 
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _w(tag: str) -> str:
+    return f"{{{W_NS}}}{tag}"
+
+
+def _build_comment_locations(doc: DocumentType) -> Dict[str, Dict[str, Any]]:
+    """Map comment id -> location metadata from markers in document.xml.
+
+    Returns dict with keys: paragraph_index (top-level paragraph index or None
+    for table paragraphs), in_table, table_index (top-level table index when
+    in_table), reference_text (text enclosed by commentRangeStart/End).
+    """
+    body = doc.element.body
+    locations: Dict[str, Dict[str, Any]] = {}
+    if body is None:
+        return locations
+
+    top_paras = [el for el in body if el.tag == _w('p')]
+    para_index_map = {el: i for i, el in enumerate(top_paras)}
+    top_tables = [el for el in body if el.tag == _w('tbl')]
+    table_index_map = {el: i for i, el in enumerate(top_tables)}
+
+    def _locate(marker):
+        p = marker.getparent()
+        while p is not None and p.tag != _w('p'):
+            p = p.getparent()
+        if p is None:
+            return {'paragraph_index': None, 'in_table': False, 'table_index': None}
+
+        # Walk up to find table context and the block directly under body.
+        in_tbl = False
+        outer_tbl = None
+        node = p.getparent()
+        while node is not None and node is not body:
+            if node.tag == _w('tbl'):
+                in_tbl = True
+                if node.getparent() is body:
+                    outer_tbl = node
+            node = node.getparent()
+
+        if in_tbl:
+            return {
+                'paragraph_index': None,
+                'in_table': True,
+                'table_index': table_index_map.get(outer_tbl) if outer_tbl is not None else None,
+            }
+        return {
+            'paragraph_index': para_index_map.get(p),
+            'in_table': False,
+            'table_index': None,
+        }
+
+    active: List[str] = []
+    range_texts: Dict[str, List[str]] = {}
+    start_loc: Dict[str, Dict[str, Any]] = {}
+    ref_loc: Dict[str, Dict[str, Any]] = {}
+    move_from = _w('moveFrom')
+    del_tag = _w('del')
+
+    for el in body.iter():
+        tag = el.tag
+        if tag == _w('commentRangeStart'):
+            cid = el.get(_w('id'))
+            if cid is not None and cid not in active:
+                active.append(cid)
+                if cid not in start_loc:
+                    start_loc[cid] = _locate(el)
+                range_texts.setdefault(cid, [])
+        elif tag == _w('commentRangeEnd'):
+            cid = el.get(_w('id'))
+            if cid in active:
+                for i in range(len(active) - 1, -1, -1):
+                    if active[i] == cid:
+                        active.pop(i)
+                        break
+        elif tag == _w('commentReference'):
+            cid = el.get(_w('id'))
+            if cid is not None and cid not in ref_loc:
+                ref_loc[cid] = _locate(el)
+        elif tag == _w('t') and active:
+            if not el.text:
+                continue
+            # Ignore moved-away or deleted text.
+            hidden = False
+            anc = el.getparent()
+            while anc is not None and anc is not body:
+                if anc.tag in (move_from, del_tag):
+                    hidden = True
+                    break
+                anc = anc.getparent()
+            if hidden:
+                continue
+            for cid in active:
+                range_texts.setdefault(cid, []).append(el.text)
+
+    all_ids = set(start_loc) | set(ref_loc) | set(range_texts)
+    for cid in all_ids:
+        loc = dict(start_loc.get(cid) or ref_loc.get(cid) or {
+            'paragraph_index': None, 'in_table': False, 'table_index': None,
+        })
+        loc['reference_text'] = ''.join(range_texts.get(cid, []))
+        locations[cid] = loc
+    return locations
+
+
+def _apply_locations(comments: List[Dict[str, Any]], locations: Dict[str, Dict[str, Any]]) -> None:
+    for comment in comments:
+        cid = str(comment.get('comment_id', ''))
+        loc = locations.get(cid)
+        if not loc:
+            continue
+        comment['paragraph_index'] = loc.get('paragraph_index')
+        comment['in_table'] = loc.get('in_table', False)
+        comment['reference_text'] = loc.get('reference_text', '')
+        if loc.get('table_index') is not None:
+            comment['table_index'] = loc['table_index']
+
+
 def extract_all_comments(doc: DocumentType) -> List[Dict[str, Any]]:
     """
     Extract all comments from a Word document.
@@ -52,7 +172,15 @@ def extract_all_comments(doc: DocumentType) -> List[Dict[str, Any]]:
     except Exception as e:
         # If direct access fails, try alternative approach
         comments = extract_comments_from_paragraphs(doc)
-    
+
+    # Enrich comment entries with their anchor location in document.xml.
+    try:
+        locations = _build_comment_locations(doc)
+        if locations:
+            _apply_locations(comments, locations)
+    except Exception:
+        pass
+
     return comments
 
 

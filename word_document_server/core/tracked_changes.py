@@ -139,13 +139,81 @@ def _paragraph_text(p: etree._Element) -> str:
     return "".join(texts)
 
 
+def _is_inside_tag(elem: etree._Element, stop: etree._Element, tags: set) -> bool:
+    """Return True if elem has an ancestor (below stop) whose tag is in tags."""
+    node = elem.getparent()
+    while node is not None and node is not stop:
+        if node.tag in tags:
+            return True
+        node = node.getparent()
+    return False
+
+
+def _split_run_at(run: etree._Element, offset: int):
+    """Split a run at a character offset of its direct w:t text.
+
+    Returns (left, right); the original run element becomes the left part and
+    the new sibling (inserted right after it) is the right part. Either side
+    may be None when the offset falls on an edge.
+    """
+    total = len(_get_run_text(run))
+    if offset <= 0:
+        return None, run
+    if offset >= total:
+        return run, None
+    right = etree.Element(W("r"), attrib=dict(run.attrib))
+    rpr = run.find(W("rPr"))
+    if rpr is not None:
+        right.append(copy.deepcopy(rpr))
+    pos = 0
+    for child in list(run):
+        if child.tag == W("rPr"):
+            continue
+        if child.tag == W("t"):
+            t_text = child.text or ""
+            t_len = len(t_text)
+            if pos + t_len <= offset:
+                pass  # stays on the left
+            elif pos >= offset:
+                run.remove(child)
+                right.append(child)
+            else:
+                cut = offset - pos
+                child.text = t_text[:cut]
+                child.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                new_t = etree.SubElement(right, W("t"))
+                new_t.text = t_text[cut:]
+                new_t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                pos += t_len
+                continue
+            pos += t_len
+        else:
+            if pos >= offset:
+                run.remove(child)
+                right.append(child)
+    if any(ch.tag != W("rPr") for ch in right):
+        run.addnext(right)
+    else:
+        right = None
+    return run, right
+
+
 def _find_text_in_paragraph(p: etree._Element, search_text: str) -> Optional[list[tuple]]:
     """Find where search_text appears across runs in a paragraph.
 
     Returns list of (run_element, start_offset, end_offset) tuples
     that together contain the search_text, or None if not found.
+    Runs already marked as deleted (inside w:del) or moved away (inside
+    w:moveFrom) are ignored so previously tracked changes are not re-matched.
     """
-    runs = [r for r in p.findall(f".//{W('r')}") if r.find(W("t")) is not None]
+    runs = []
+    excluded = {W("del"), W("moveFrom")}
+    for r in p.iter(W("r")):
+        if r.find(W("t")) is None:
+            continue
+        if _is_inside_tag(r, p, excluded):
+            continue
+        runs.append(r)
     if not runs:
         return None
 
@@ -193,80 +261,105 @@ def track_replace_in_doc(
     Returns:
         Dict with success status and details
     """
+    if not old_text:
+        return {"success": False, "error": "old_text must not be empty"}
+
     root, zip_bytes = _load_document_xml(filepath)
     timestamp = _now_iso()
     replacements = 0
 
     for p in _get_paragraphs(root):
-        # Keep searching in the same paragraph until no more matches
+        # Snapshot the effective runs once. All occurrences are located on the
+        # original text and applied right-to-left, so a new_text that contains
+        # old_text (or equals it) is never re-matched: no infinite loop.
+        runs = []
+        run_texts = []
+        run_spans = []
+        cursor = 0
+        excluded = {W("del"), W("moveFrom")}
+        for r in p.iter(W("r")):
+            if r.find(W("t")) is None:
+                continue
+            if _is_inside_tag(r, p, excluded):
+                continue
+            r_text = _get_run_text(r)
+            if not r_text:
+                continue
+            runs.append(r)
+            run_texts.append(r_text)
+            run_spans.append((cursor, cursor + len(r_text)))
+            cursor += len(r_text)
+        if not runs:
+            continue
+
+        full_text = "".join(run_texts)
+        if old_text not in full_text:
+            continue
+
+        occurrences = []
+        pos = 0
         while True:
-            match = _find_text_in_paragraph(p, old_text)
-            if match is None:
+            idx = full_text.find(old_text, pos)
+            if idx == -1:
                 break
+            occurrences.append((idx, idx + len(old_text)))
+            pos = idx + len(old_text)
+
+        for occ_start, occ_end in reversed(occurrences):
+            # Isolate the matched text in whole runs (splitting only boundary runs).
+            seg_runs = []
+            first_rpr = None
+            for r, r_text, (rs, re_) in zip(runs, run_texts, run_spans):
+                if re_ <= rs or re_ <= occ_start or rs >= occ_end:
+                    continue
+                local_start = max(0, occ_start - rs)
+                local_end = min(len(r_text), occ_end - rs)
+                if local_start >= local_end:
+                    continue
+                current_len = len(_get_run_text(r))
+                if local_end < current_len:
+                    _split_run_at(r, local_end)
+                if local_start > 0:
+                    _before, r = _split_run_at(r, local_start)
+                if r is None:
+                    continue
+                if first_rpr is None:
+                    first_rpr = _get_run_rpr(r)
+                seg_runs.append(r)
+            if not seg_runs:
+                continue
 
             next_id = _generate_id(root)
+            first_seg = seg_runs[0]
+            parent = first_seg.getparent()
+            insert_idx = list(parent).index(first_seg)
 
-            # Get formatting from the first matched run
-            first_run = match[0][0]
-            rpr = _get_run_rpr(first_run)
-
-            # Build the replacement elements
+            # Wrap isolated runs into a single <w:del> (t -> delText) keeping
+            # each run's original formatting.
             del_elem = etree.Element(W("del"))
             del_elem.set(W("id"), str(next_id))
             del_elem.set(W("author"), author)
             del_elem.set(W("date"), timestamp)
-            del_run = _make_run(old_text, rpr, is_del=True)
-            del_elem.append(del_run)
+            for seg in seg_runs:
+                seg_parent = seg.getparent()
+                if seg_parent is not None:
+                    seg_parent.remove(seg)
+                for t in seg.findall(W("t")):
+                    t.tag = W("delText")
+                    t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                del_elem.append(seg)
 
-            ins_elem = etree.Element(W("ins"))
-            ins_elem.set(W("id"), str(next_id + 1))
-            ins_elem.set(W("author"), author)
-            ins_elem.set(W("date"), timestamp)
-            ins_run = _make_run(new_text, rpr, is_del=False)
-            ins_elem.append(ins_run)
+            parent.insert(insert_idx, del_elem)
+            insert_idx += 1
 
-            # Now splice: we need to handle the matched runs
-            # Strategy: split first and last runs, remove middle runs,
-            # insert del+ins at the right position
-
-            first_run_elem, first_start, first_end = match[0]
-            last_run_elem, last_start, last_end = match[-1]
-            first_run_text = _get_run_text(first_run_elem)
-            last_run_text = _get_run_text(last_run_elem)
-
-            # Find the parent of the first run (should be <w:p> or a tracked change wrapper)
-            parent = first_run_elem.getparent()
-
-            # Text before the match in the first run
-            before_text = first_run_text[:first_start]
-            # Text after the match in the last run
-            after_text = last_run_text[last_end:]
-
-            # Determine insertion point (index of first matched run in parent)
-            insert_idx = list(parent).index(first_run_elem)
-
-            # Remove all matched runs
-            for run_elem, _, _ in match:
-                run_parent = run_elem.getparent()
-                if run_parent is not None:
-                    run_parent.remove(run_elem)
-
-            # Insert: before_text_run, del, ins, after_text_run
-            offset = 0
-            if before_text:
-                before_run = _make_run(before_text, rpr)
-                parent.insert(insert_idx + offset, before_run)
-                offset += 1
-
-            parent.insert(insert_idx + offset, del_elem)
-            offset += 1
-            parent.insert(insert_idx + offset, ins_elem)
-            offset += 1
-
-            if after_text:
-                after_rpr = _get_run_rpr(last_run_elem) if last_run_elem != first_run_elem else rpr
-                after_run = _make_run(after_text, after_rpr if after_rpr is not None else rpr)
-                parent.insert(insert_idx + offset, after_run)
+            if new_text:
+                ins_elem = etree.Element(W("ins"))
+                ins_elem.set(W("id"), str(next_id + 1))
+                ins_elem.set(W("author"), author)
+                ins_elem.set(W("date"), timestamp)
+                ins_run = _make_run(new_text, first_rpr, is_del=False)
+                ins_elem.append(ins_run)
+                parent.insert(insert_idx, ins_elem)
 
             replacements += 1
 

@@ -243,45 +243,143 @@ def find_paragraph_by_text(doc, text, partial_match=False):
     return matching_paragraphs
 
 
+def _iter_effective_text_nodes(p_el):
+    """Yield w:t elements of a paragraph that contribute to its effective text.
+
+    Mirrors get_effective_text(): includes inserted text (w:ins/w:t) and
+    excludes moved-away text inside w:moveFrom.
+    """
+    w_t = qn('w:t')
+    w_movefrom = qn('w:moveFrom')
+    for t in p_el.iter(w_t):
+        skip = False
+        anc = t.getparent()
+        while anc is not None and anc is not p_el:
+            if anc.tag == w_movefrom:
+                skip = True
+                break
+            anc = anc.getparent()
+        if not skip:
+            yield t
+
+
+def _set_t_text(t_el, text):
+    """Set w:t text and keep whitespace significant when needed."""
+    t_el.text = text
+    xml_space = '{http://www.w3.org/XML/1998/namespace}space'
+    if text and (text[0].isspace() or text[-1].isspace()):
+        t_el.set(xml_space, 'preserve')
+
+
+def paragraph_is_toc(p_el, doc=None) -> bool:
+    """Return True when a paragraph uses a TOC style (by styleId or style name)."""
+    ppr = p_el.find(qn('w:pPr'))
+    if ppr is None:
+        return False
+    pstyle = ppr.find(qn('w:pStyle'))
+    if pstyle is None:
+        return False
+    style_id = pstyle.get(qn('w:val')) or ''
+    if style_id.upper().startswith('TOC'):
+        return True
+    if doc is not None and style_id:
+        try:
+            for s in doc.styles._element.findall(qn('w:style')):
+                if s.get(qn('w:styleId')) == style_id:
+                    name_el = s.find(qn('w:name'))
+                    if name_el is not None and (name_el.get(qn('w:val')) or '').lower().startswith('toc'):
+                        return True
+                    break
+        except Exception:
+            pass
+    return False
+
+
+def replace_text_in_paragraph(paragraph, old_text, new_text) -> int:
+    """Replace all occurrences of old_text in a paragraph, across run boundaries.
+
+    Works on the paragraph XML at the w:t level so run formatting, hyperlinks
+    and tracked-change wrappers are preserved. The replacement text inherits
+    the formatting of the run where each match starts. Occurrences are located
+    on the original text first, so a new_text containing old_text does not
+    loop or get re-replaced. Returns the number of occurrences replaced.
+    """
+    if not old_text:
+        return 0
+    p_el = paragraph._element if hasattr(paragraph, '_element') else paragraph
+    nodes = list(_iter_effective_text_nodes(p_el))
+    if not nodes:
+        return 0
+    texts = [n.text or '' for n in nodes]
+    full = ''.join(texts)
+    if old_text not in full:
+        return 0
+
+    occurrences = []
+    pos = 0
+    while True:
+        idx = full.find(old_text, pos)
+        if idx == -1:
+            break
+        occurrences.append((idx, idx + len(old_text)))
+        pos = idx + len(old_text)
+    if not occurrences:
+        return 0
+
+    spans = []
+    cur = 0
+    for tx in texts:
+        spans.append((cur, cur + len(tx)))
+        cur += len(tx)
+
+    new_texts = list(texts)
+    # Process right-to-left so offsets in earlier nodes stay valid.
+    for occ_start, occ_end in reversed(occurrences):
+        idxs = [i for i, (s, e) in enumerate(spans)
+                if e > s and s < occ_end and e > occ_start]
+        if not idxs:
+            continue
+        first, last = idxs[0], idxs[-1]
+        if first == last:
+            local_start = occ_start - spans[first][0]
+            local_end = occ_end - spans[first][0]
+            t = new_texts[first]
+            new_texts[first] = t[:local_start] + new_text + t[local_end:]
+        else:
+            local_start = occ_start - spans[first][0]
+            local_end = occ_end - spans[last][0]
+            new_texts[first] = new_texts[first][:local_start] + new_text
+            for mid in range(first + 1, last):
+                new_texts[mid] = ''
+            new_texts[last] = new_texts[last][local_end:]
+
+    for node, old_tx, new_tx in zip(nodes, texts, new_texts):
+        if new_tx != old_tx:
+            _set_t_text(node, new_tx)
+    return len(occurrences)
+
+
 def find_and_replace_text(doc, old_text, new_text):
     """
     Find and replace text throughout the document, skipping Table of Contents (TOC) paragraphs.
-    
+    Matches can span multiple runs; formatting of the surrounding runs is preserved.
+
     Args:
         doc: Document object
         old_text: Text to find
         new_text: Text to replace with
-        
+
     Returns:
         Number of replacements made
     """
+    if not old_text:
+        return 0
     count = 0
-    
-    # Search in paragraphs
-    for para in doc.paragraphs:
-        # Skip TOC paragraphs
-        if para.style and para.style.name.startswith("TOC"):
+    body = doc.element.body
+    for p_el in body.iter(qn('w:p')):
+        if paragraph_is_toc(p_el, doc):
             continue
-        if old_text in get_effective_text(para):
-            for run in para.runs:
-                if old_text in run.text:
-                    run.text = run.text.replace(old_text, new_text)
-                    count += 1
-
-    # Search in tables
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                for para in cell.paragraphs:
-                    # Skip TOC paragraphs in tables
-                    if para.style and para.style.name.startswith("TOC"):
-                        continue
-                    if old_text in get_effective_text(para):
-                        for run in para.runs:
-                            if old_text in run.text:
-                                run.text = run.text.replace(old_text, new_text)
-                                count += 1
-    
+        count += replace_text_in_paragraph(p_el, old_text, new_text)
     return count
 
 
@@ -646,81 +744,145 @@ def replace_block_between_manual_anchors(
 ) -> str:
     """
     Replace all content (paragraphs, tables, etc.) between start_anchor_text and end_anchor_text (or next logical header if not provided).
-    If end_anchor_text is None, deletes until next visually distinct paragraph (bold, all caps, or different font size), or end of document.
+    If end_anchor_text is None, deletes until next visually distinct paragraph (bold, all caps, different font size, or heading style), or end of document.
     Inserts new_paragraphs after the start anchor.
+
+    match_fn may be a callable (p_text, el[, is_end=True]) or a regular
+    expression string matched against the candidate paragraph text; it is then
+    used to locate both the start and end anchors.
     """
     from docx import Document
+    from docx.text.paragraph import Paragraph
+    from word_document_server.core.styles import get_style_by_name
     import os
+    import re
     if not os.path.exists(doc_path):
         return f"Document {doc_path} not found."
     doc = Document(doc_path)
     body = doc.element.body
     elements = list(body)
-    start_idx = None
-    end_idx = None
-    # Find start anchor
+    W_P = qn('w:p')
+    W_SECTPR = qn('w:sectPr')
+    W_PPR = qn('w:pPr')
+    W_PSTYLE = qn('w:pStyle')
+
+    def _p_text(el):
+        return get_effective_text(Paragraph(el, doc._body)).strip()
+
+    def _is_heading_para(el):
+        ppr = el.find(W_PPR)
+        if ppr is None:
+            return False
+        pstyle = ppr.find(W_PSTYLE)
+        if pstyle is None:
+            return False
+        style_id = pstyle.get(qn('w:val')) or ''
+        if style_id.lower().startswith(('heading', 'title')):
+            return True
+        try:
+            for s in doc.styles._element.findall(qn('w:style')):
+                if (s.get(qn('w:styleId')) or '') == style_id:
+                    name_el = s.find(qn('w:name'))
+                    nm = (name_el.get(qn('w:val')) or '').lower() if name_el is not None else ''
+                    return nm.startswith('heading') or nm == 'title'
+        except Exception:
+            pass
+        return False
+
+    pattern = None
+    if isinstance(match_fn, str):
+        if match_fn.strip():
+            try:
+                pattern = re.compile(match_fn)
+            except re.error as e:
+                return f"Invalid match_fn regex: {e}"
+        match_fn = None
+
+    def _matches(p_text, el, is_end=False, target=""):
+        if pattern is not None:
+            return bool(pattern.search(p_text))
+        if callable(match_fn):
+            try:
+                if is_end:
+                    return bool(match_fn(p_text, el, is_end=True))
+                return bool(match_fn(p_text, el))
+            except TypeError:
+                return bool(match_fn(p_text, el))
+        return p_text == target.strip()
+
+    # The final w:sectPr is document metadata, never content to delete.
+    limit = len(elements)
     for i, el in enumerate(elements):
-        if el.tag == CT_P.tag:
-            p_text = "".join([node.text or '' for node in el.iter() if node.tag.endswith('}t')]).strip()
-            if match_fn:
-                if match_fn(p_text, el):
-                    start_idx = i
-                    break
-            elif p_text == start_anchor_text.strip():
-                start_idx = i
-                break
+        if el.tag == W_SECTPR:
+            limit = i
+            break
+
+    start_idx = None
+    for i in range(limit):
+        el = elements[i]
+        if el.tag == W_P and _matches(_p_text(el), el, target=start_anchor_text):
+            start_idx = i
+            break
     if start_idx is None:
         return f"Start anchor '{start_anchor_text}' not found."
-    # Find end anchor
+
+    end_idx = None
     if end_anchor_text:
-        for i in range(start_idx + 1, len(elements)):
+        for i in range(start_idx + 1, limit):
             el = elements[i]
-            if el.tag == CT_P.tag:
-                p_text = "".join([node.text or '' for node in el.iter() if node.tag.endswith('}t')]).strip()
-                if match_fn:
-                    if match_fn(p_text, el, is_end=True):
+            if el.tag == W_P and _matches(_p_text(el), el, is_end=True, target=end_anchor_text):
+                end_idx = i
+                break
+    else:
+        # Heuristic: next visually distinct paragraph (heading style, bold,
+        # all caps, or explicit font size), or end of document.
+        for i in range(start_idx + 1, limit):
+            el = elements[i]
+            if el.tag != W_P:
+                continue
+            if _is_heading_para(el):
+                end_idx = i
+                break
+            runs = [node for node in el.iter(qn('w:r'))]
+            for run in runs:
+                rpr = run.find(qn('w:rPr'))
+                if rpr is not None:
+                    if (rpr.find(qn('w:b')) is not None or
+                            rpr.find(qn('w:caps')) is not None or
+                            rpr.find(qn('w:sz')) is not None):
                         end_idx = i
                         break
-                elif p_text == end_anchor_text.strip():
-                    end_idx = i
-                    break
-    else:
-        # Heuristic: next visually distinct paragraph (bold, all caps, or different font size), or end of document
-        for i in range(start_idx + 1, len(elements)):
-            el = elements[i]
-            if el.tag == CT_P.tag:
-                # Check for bold, all caps, or font size
-                runs = [node for node in el.iter() if node.tag.endswith('}r')]
-                for run in runs:
-                    rpr = run.find(qn('w:rPr'))
-                    if rpr is not None:
-                        if rpr.find(qn('w:b')) is not None or rpr.find(qn('w:caps')) is not None or rpr.find(qn('w:sz')) is not None:
-                            end_idx = i
-                            break
-                if end_idx is not None:
-                    break
-    # Mark elements for removal
-    to_remove = []
-    for i in range(start_idx + 1, end_idx if end_idx is not None else len(elements)):
-        to_remove.append(elements[i])
+            if end_idx is not None:
+                break
+
+    # Resolve the style before modifying the document.
+    style_name = new_paragraph_style or "Normal"
+    style_obj = get_style_by_name(doc, style_name)
+    if style_obj is None:
+        try:
+            style_obj = doc.styles[style_name]
+        except KeyError:
+            if new_paragraph_style:
+                return f"Style '{new_paragraph_style}' not found in document."
+            style_obj = None
+
+    remove_end = end_idx if end_idx is not None else limit
+    to_remove = elements[start_idx + 1:remove_end]
+    anchor_el = elements[start_idx]
     for el in to_remove:
         body.remove(el)
+
+    inserted = 0
+    for text in (new_paragraphs or []):
+        new_p = doc.add_paragraph(str(text))
+        if style_obj is not None:
+            try:
+                new_p.style = style_obj
+            except Exception:
+                pass
+        anchor_el.addnext(new_p._p)
+        anchor_el = new_p._p
+        inserted += 1
+
     doc.save(doc_path)
-    # Reload and find start anchor for insertion
-    doc = Document(doc_path)
-    paras = doc.paragraphs
-    anchor_idx = None
-    for i, para in enumerate(paras):
-        if get_effective_text(para).strip() == start_anchor_text.strip():
-            anchor_idx = i
-            break
-    if anchor_idx is None:
-        return f"Start anchor '{start_anchor_text}' not found after deletion (unexpected)."
-    anchor_para = paras[anchor_idx]
-    style_to_use = new_paragraph_style or "Normal"
-    for text in new_paragraphs:
-        new_para = doc.add_paragraph(text, style=style_to_use)
-        anchor_para._element.addnext(new_para._element)
-        anchor_para = new_para
-    doc.save(doc_path)
-    return f"Replaced content between '{start_anchor_text}' and '{end_anchor_text or 'next logical header'}' with {len(new_paragraphs)} paragraph(s), style: {style_to_use}, removed {len(to_remove)} elements."
+    return f"Replaced content between '{start_anchor_text}' and '{end_anchor_text or 'next logical header'}' with {inserted} paragraph(s), style: {style_name}, removed {len(to_remove)} elements."

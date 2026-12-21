@@ -81,70 +81,82 @@ def create_style(doc, style_name, style_type, base_style=None, font_properties=N
     Returns:
         The created style
     """
-    from docx.shared import Pt
-    
-    try:
-        # Check if style already exists
-        style = doc.styles.get_by_id(style_name, WD_STYLE_TYPE.PARAGRAPH)
-        return style
-    except:
-        # Create new style
-        new_style = doc.styles.add_style(style_name, style_type)
-        
-        # Set base style if specified
-        if base_style:
-            new_style.base_style = doc.styles[base_style]
-        
-        # Set font properties
+    from docx.shared import Pt, RGBColor
+
+    def _apply_font_properties(font, props):
+        if 'bold' in props:
+            font.bold = props['bold']
+        if 'italic' in props:
+            font.italic = props['italic']
+        if 'size' in props and props['size'] is not None:
+            font.size = Pt(props['size'])
+        if 'name' in props and props['name']:
+            font.name = props['name']
+        if 'color' in props and props['color'] is not None:
+            color_map = {
+                'red': RGBColor(255, 0, 0),
+                'blue': RGBColor(0, 0, 255),
+                'green': RGBColor(0, 128, 0),
+                'yellow': RGBColor(255, 255, 0),
+                'black': RGBColor(0, 0, 0),
+                'gray': RGBColor(128, 128, 128),
+                'grey': RGBColor(128, 128, 128),
+                'white': RGBColor(255, 255, 255),
+                'purple': RGBColor(128, 0, 128),
+                'orange': RGBColor(255, 165, 0)
+            }
+            color_value = props['color']
+            try:
+                if isinstance(color_value, str) and color_value.lower() in color_map:
+                    font.color.rgb = color_map[color_value.lower()]
+                elif hasattr(color_value, 'rgb'):
+                    font.color.rgb = color_value
+                elif isinstance(color_value, str):
+                    font.color.rgb = RGBColor.from_string(color_value.lstrip('#'))
+                else:
+                    font.color.rgb = color_value
+            except Exception:
+                font.color.rgb = RGBColor(0, 0, 0)
+
+    # Resolve by raw w:name (get_by_id expects a styleId and silently falls
+    # back to the default style, which was why nothing was ever created).
+    existing = get_style_by_name(doc, style_name)
+    if existing is not None:
         if font_properties:
-            font = new_style.font
-            if 'bold' in font_properties:
-                font.bold = font_properties['bold']
-            if 'italic' in font_properties:
-                font.italic = font_properties['italic']
-            if 'size' in font_properties:
-                font.size = Pt(font_properties['size'])
-            if 'name' in font_properties:
-                font.name = font_properties['name']
-            if 'color' in font_properties:
-                from docx.shared import RGBColor
-                
-                # Define common RGB colors
-                color_map = {
-                    'red': RGBColor(255, 0, 0),
-                    'blue': RGBColor(0, 0, 255),
-                    'green': RGBColor(0, 128, 0),
-                    'yellow': RGBColor(255, 255, 0),
-                    'black': RGBColor(0, 0, 0),
-                    'gray': RGBColor(128, 128, 128),
-                    'white': RGBColor(255, 255, 255),
-                    'purple': RGBColor(128, 0, 128),
-                    'orange': RGBColor(255, 165, 0)
-                }
-                
-                color_value = font_properties['color']
-                try:
-                    # Handle string color names
-                    if isinstance(color_value, str) and color_value.lower() in color_map:
-                        font.color.rgb = color_map[color_value.lower()]
-                    # Handle RGBColor objects
-                    elif hasattr(color_value, 'rgb'):
-                        font.color.rgb = color_value
-                    # Try to parse as RGB string
-                    elif isinstance(color_value, str):
-                        font.color.rgb = RGBColor.from_string(color_value)
-                    # Use directly if it's already an RGB value
-                    else:
-                        font.color.rgb = color_value
-                except Exception as e:
-                    # Fallback to black if all else fails
-                    font.color.rgb = RGBColor(0, 0, 0)
-        
-        # Set paragraph properties
+            _apply_font_properties(existing.font, font_properties)
+        if base_style:
+            base = get_style_by_name(doc, base_style)
+            if base is not None:
+                existing.base_style = base
         if paragraph_properties:
             if 'alignment' in paragraph_properties:
-                new_style.paragraph_format.alignment = paragraph_properties['alignment']
+                existing.paragraph_format.alignment = paragraph_properties['alignment']
             if 'spacing' in paragraph_properties:
-                new_style.paragraph_format.line_spacing = paragraph_properties['spacing']
-        
-        return new_style
+                existing.paragraph_format.line_spacing = paragraph_properties['spacing']
+        return existing
+
+    # Create new style
+    new_style = doc.styles.add_style(style_name, style_type)
+
+    # Set base style if specified
+    if base_style:
+        base = get_style_by_name(doc, base_style)
+        if base is None:
+            try:
+                base = doc.styles[base_style]
+            except KeyError:
+                base = None
+        if base is not None:
+            new_style.base_style = base
+
+    if font_properties:
+        _apply_font_properties(new_style.font, font_properties)
+
+    # Set paragraph properties
+    if paragraph_properties:
+        if 'alignment' in paragraph_properties:
+            new_style.paragraph_format.alignment = paragraph_properties['alignment']
+        if 'spacing' in paragraph_properties:
+            new_style.paragraph_format.line_spacing = paragraph_properties['spacing']
+
+    return new_style

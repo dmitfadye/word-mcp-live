@@ -4,10 +4,13 @@ Formatting tools for Word Document Server.
 These tools handle formatting operations for Word documents,
 including text formatting, table formatting, and custom styles.
 """
+import copy as _copy
 import os
 from typing import List, Optional, Dict, Any
 from docx import Document
 from docx.shared import Pt, RGBColor
+from docx.oxml.ns import qn
+from lxml import etree
 
 from word_document_server.utils.document_utils import get_effective_text
 from docx.enum.text import WD_COLOR_INDEX
@@ -20,30 +23,196 @@ from word_document_server.core.tables import (
     highlight_header_row, merge_cells, merge_cells_horizontal, merge_cells_vertical,
     set_cell_alignment_by_position, set_table_alignment, set_column_width_by_position,
     set_column_widths, set_table_width as set_table_width_func, auto_fit_table,
-    format_cell_text_by_position, set_cell_padding_by_position
+    format_cell_text_by_position, set_cell_padding_by_position,
+    normalize_fill_color
 )
 
 
-async def format_text(filename: str, paragraph_index: int, start_pos: int, end_pos: int, 
-                     bold: Optional[bool] = None, italic: Optional[bool] = None, 
+_NAMED_COLORS = {
+    'red': 'FF0000', 'blue': '0000FF', 'green': '008000', 'yellow': 'FFFF00',
+    'black': '000000', 'gray': '808080', 'grey': '808080', 'white': 'FFFFFF',
+    'purple': '800080', 'orange': 'FFA500', 'magenta': 'FF00FF',
+    'cyan': '00FFFF', 'pink': 'FFC0CB', 'brown': 'A52A2A', 'navy': '000080',
+    'teal': '008080', 'olive': '808000', 'lime': '00FF00', 'maroon': '800000',
+    'silver': 'C0C0C0', 'gold': 'FFD700',
+}
+
+# CT_RPr child sequence (ECMA-376). New rPr children are inserted in this
+# order so the result stays schema-valid.
+_RPR_ORDER = [
+    'rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike',
+    'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof',
+    'snapToGrid', 'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern',
+    'position', 'sz', 'szCs', 'highlight', 'u', 'effect', 'bdr', 'shd',
+    'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout',
+    'specVanish', 'oMath',
+]
+_RPR_INDEX = {name: i for i, name in enumerate(_RPR_ORDER)}
+
+_HIGHLIGHT_VALUES = {
+    'black', 'blue', 'cyan', 'green', 'magenta', 'red', 'yellow', 'white',
+    'darkblue', 'darkcyan', 'darkgray', 'darkgreen', 'darkmagenta',
+    'darkred', 'darkyellow', 'lightgray', 'none',
+}
+
+
+def _parse_color_hex(color):
+    """Return a 6-digit uppercase hex string for a named/hex color, or None."""
+    if not color or not isinstance(color, str):
+        return None
+    c = color.strip().lower()
+    if c in _NAMED_COLORS:
+        return _NAMED_COLORS[c]
+    h = color.strip().lstrip('#')
+    if len(h) == 6:
+        try:
+            int(h, 16)
+            return h.upper()
+        except ValueError:
+            return None
+    if len(h) == 3:
+        try:
+            int(h, 16)
+            return ''.join(ch * 2 for ch in h).upper()
+        except ValueError:
+            return None
+    return None
+
+
+def _rpr_insert(rpr, elem):
+    local = etree.QName(elem).localname
+    idx = _RPR_INDEX.get(local, len(_RPR_ORDER))
+    pos = len(rpr)
+    for i, child in enumerate(rpr):
+        if _RPR_INDEX.get(etree.QName(child).localname, len(_RPR_ORDER)) > idx:
+            pos = i
+            break
+    rpr.insert(pos, elem)
+
+
+def _set_rpr_child(rpr, tag, attrs=None):
+    elem = rpr.find(qn(f'w:{tag}'))
+    if elem is None:
+        elem = etree.SubElement(rpr, qn(f'w:{tag}'))
+        # SubElement appends; move into schema order.
+        rpr.remove(elem)
+        _rpr_insert(rpr, elem)
+    for key in list(elem.attrib):
+        del elem.attrib[key]
+    for k, v in (attrs or {}).items():
+        elem.set(qn(f'w:{k}'), v)
+    return elem
+
+
+def _remove_rpr_child(rpr, tag):
+    elem = rpr.find(qn(f'w:{tag}'))
+    if elem is not None:
+        rpr.remove(elem)
+
+
+def _apply_char_props(rpr, bold, italic, underline, color, font_size,
+                      font_name, highlight, strike, superscript, subscript):
+    if bold is not None:
+        if bold:
+            _set_rpr_child(rpr, 'b')
+        else:
+            _remove_rpr_child(rpr, 'b')
+    if italic is not None:
+        if italic:
+            _set_rpr_child(rpr, 'i')
+        else:
+            _remove_rpr_child(rpr, 'i')
+    if strike is not None:
+        if strike:
+            _set_rpr_child(rpr, 'strike')
+        else:
+            _remove_rpr_child(rpr, 'strike')
+    if underline is not None:
+        if underline:
+            _set_rpr_child(rpr, 'u', {'val': 'single'})
+        else:
+            _remove_rpr_child(rpr, 'u')
+    if color:
+        hexval = _parse_color_hex(color)
+        if hexval:
+            _set_rpr_child(rpr, 'color', {'val': hexval})
+    if highlight is not None:
+        hv = str(highlight).strip().lower()
+        # Accept python-docx enum-style values such as "WD_COLOR_INDEX.YELLOW".
+        hv = hv.split('.')[-1].lower()
+        if hv == 'none':
+            _remove_rpr_child(rpr, 'highlight')
+        elif hv in _HIGHLIGHT_VALUES:
+            # OOXML enum spellings are camelCase (darkBlue, lightGray, ...).
+            camel = {'darkblue': 'darkBlue', 'darkcyan': 'darkCyan',
+                     'darkgray': 'darkGray', 'darkgreen': 'darkGreen',
+                     'darkmagenta': 'darkMagenta', 'darkred': 'darkRed',
+                     'darkyellow': 'darkYellow', 'lightgray': 'lightGray'}
+            _set_rpr_child(rpr, 'highlight', {'val': camel.get(hv, hv)})
+    if font_size:
+        half = str(int(font_size) * 2)
+        _set_rpr_child(rpr, 'sz', {'val': half})
+        _set_rpr_child(rpr, 'szCs', {'val': half})
+    if font_name:
+        rfonts = _set_rpr_child(rpr, 'rFonts')
+        for attr in ('ascii', 'hAnsi', 'cs', 'eastAsia'):
+            rfonts.set(qn(f'w:{attr}'), font_name)
+    if superscript:
+        _set_rpr_child(rpr, 'vertAlign', {'val': 'superscript'})
+    elif subscript:
+        _set_rpr_child(rpr, 'vertAlign', {'val': 'subscript'})
+    elif superscript is not None or subscript is not None:
+        _remove_rpr_child(rpr, 'vertAlign')
+    return rpr
+
+
+def _run_rpr(run_elem):
+    rpr = run_elem.find(qn('w:rPr'))
+    if rpr is None:
+        rpr = etree.Element(qn('w:rPr'))
+        run_elem.insert(0, rpr)
+    return rpr
+
+
+def _is_movefrom_descendant(elem, stop):
+    node = elem.getparent()
+    while node is not None and node is not stop:
+        if node.tag == qn('w:moveFrom'):
+            return True
+        node = node.getparent()
+    return False
+
+
+async def format_text(filename: str, paragraph_index: int, start_pos: int, end_pos: int,
+                     bold: Optional[bool] = None, italic: Optional[bool] = None,
                      underline: Optional[bool] = None, color: Optional[str] = None,
-                     font_size: Optional[int] = None, font_name: Optional[str] = None) -> str:
+                     font_size: Optional[int] = None, font_name: Optional[str] = None,
+                     highlight: Optional[str] = None,
+                     strike: Optional[bool] = None,
+                     superscript: Optional[bool] = None,
+                     subscript: Optional[bool] = None) -> str:
     """Format text within a paragraph using python-docx (cross-platform, file-based).
-    Only supports: bold, italic, underline, color, font_size, font_name.
-    Does NOT support: highlight colors, styles, tracked changes.
-    For highlight/style changes, use word_live_format_text instead (requires Word open — Windows or macOS).
+
+    Existing run formatting and inline structure (hyperlinks, tracked-change
+    wrappers) are preserved: only the runs overlapping [start_pos, end_pos)
+    are split and re-formatted, in place, at the XML level.
 
     Args:
         filename: Path to the Word document (must not be open in Word).
         paragraph_index: Index of the paragraph (0-based).
         start_pos: Start position within the paragraph text.
-        end_pos: End position within the paragraph text.
+        end_pos: End position within the paragraph text (exclusive).
         bold: Set text bold (True/False).
         italic: Set text italic (True/False).
         underline: Set text underlined (True/False).
-        color: Text color — named ("red", "blue") or hex ("FF0000").
+        color: Text color — named ("red", "blue") or hex ("FF0000", "#FF0000").
         font_size: Font size in points.
         font_name: Font name/family (e.g., "Arial").
+        highlight: Highlight color ("yellow", "green", "cyan", "magenta",
+            "blue", "red", ...; "none" removes highlighting).
+        strike: Set strikethrough (True/False).
+        superscript: Raise text as superscript (True/False; False clears it).
+        subscript: Lower text as subscript (True/False; False clears it).
     """
     filename = ensure_docx_extension(filename)
     
@@ -57,6 +226,14 @@ async def format_text(filename: str, paragraph_index: int, start_pos: int, end_p
     except (ValueError, TypeError):
         return "Invalid parameter: paragraph_index, start_pos, end_pos, and font_size must be integers"
     
+    if highlight is not None:
+        hv = str(highlight).strip().split('.')[-1].lower()
+        if hv != 'none' and hv not in _HIGHLIGHT_VALUES:
+            return (f"Invalid highlight color '{highlight}'. Valid values: "
+                    f"{', '.join(sorted(_HIGHLIGHT_VALUES))}.")
+    if color and _parse_color_hex(color) is None:
+        return f"Invalid color '{color}'. Use a color name or a 3/6-digit hex value."
+
     if not os.path.exists(filename):
         return f"Document {filename} does not exist"
     
@@ -80,57 +257,94 @@ async def format_text(filename: str, paragraph_index: int, start_pos: int, end_p
             if start_pos < 0 or end_pos > len(text) or start_pos >= end_pos:
                 return f"Invalid text positions. Paragraph has {len(text)} characters."
 
-            # Get the text to format
             target_text = text[start_pos:end_pos]
+            p_el = paragraph._element
+            WT = qn('w:t')
 
-            # Clear existing runs and create three runs: before, target, after
-            for run in paragraph.runs:
-                run.clear()
+            def _run_text(run_el):
+                return ''.join(t.text or '' for t in run_el.iter(WT))
 
-            # Add text before target
-            if start_pos > 0:
-                run_before = paragraph.add_run(text[:start_pos])
-
-            # Add target text with formatting
-            run_target = paragraph.add_run(target_text)
-            if bold is not None:
-                run_target.bold = bold
-            if italic is not None:
-                run_target.italic = italic
-            if underline is not None:
-                run_target.underline = underline
-            if color:
-                # Define common RGB colors
-                color_map = {
-                    'red': RGBColor(255, 0, 0),
-                    'blue': RGBColor(0, 0, 255),
-                    'green': RGBColor(0, 128, 0),
-                    'yellow': RGBColor(255, 255, 0),
-                    'black': RGBColor(0, 0, 0),
-                    'gray': RGBColor(128, 128, 128),
-                    'white': RGBColor(255, 255, 255),
-                    'purple': RGBColor(128, 0, 128),
-                    'orange': RGBColor(255, 165, 0)
-                }
-
-                try:
-                    if color.lower() in color_map:
-                        # Use predefined RGB color
-                        run_target.font.color.rgb = color_map[color.lower()]
+            # Split a run at a local character offset. Returns (left, right)
+            # where either side may be None if the offset is at an edge.
+            def _split_run(run_el, offset):
+                total = len(_run_text(run_el))
+                if offset <= 0:
+                    return None, run_el
+                if offset >= total:
+                    return run_el, None
+                right_el = etree.Element(qn('w:r'), attrib=dict(run_el.attrib))
+                rpr = run_el.find(qn('w:rPr'))
+                if rpr is not None:
+                    right_el.append(_copy.deepcopy(rpr))
+                pos = 0
+                for child in list(run_el):
+                    if child.tag == qn('w:rPr'):
+                        continue
+                    if child.tag == WT:
+                        t_text = child.text or ''
+                        t_len = len(t_text)
+                        if pos + t_len <= offset:
+                            pass  # stays on the left
+                        elif pos >= offset:
+                            run_el.remove(child)
+                            right_el.append(child)
+                        else:
+                            cut = offset - pos
+                            left_text, right_text = t_text[:cut], t_text[cut:]
+                            child.text = left_text
+                            child.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+                            new_t = etree.SubElement(right_el, WT)
+                            new_t.text = right_text
+                            new_t.set('{http://www.w3.org/XML/1998/namespace}space', 'preserve')
+                            pos += t_len
+                            continue
+                        pos += t_len
                     else:
-                        # Try to set color by name
-                        run_target.font.color.rgb = RGBColor.from_string(color)
-                except Exception as e:
-                    # If all else fails, default to black
-                    run_target.font.color.rgb = RGBColor(0, 0, 0)
-            if font_size:
-                run_target.font.size = Pt(font_size)
-            if font_name:
-                run_target.font.name = font_name
+                        if pos >= offset:
+                            run_el.remove(child)
+                            right_el.append(child)
+                if any(child.tag != qn('w:rPr') for child in right_el):
+                    run_el.addnext(right_el)
+                else:
+                    # Nothing substantive moved to the right; discard the empty shell.
+                    right_el = None
+                return run_el, right_el
 
-            # Add text after target
-            if end_pos < len(text):
-                run_after = paragraph.add_run(text[end_pos:])
+            # Collect runs in document order, skipping runs inside w:moveFrom
+            # (moved-away text is invisible and must not be formatted).
+            target_runs = []
+            offset = 0
+            for run_el in list(p_el.iter(qn('w:r'))):
+                if _is_movefrom_descendant(run_el, p_el):
+                    continue
+                r_text = _run_text(run_el)
+                r_len = len(r_text)
+                r_start, r_end = offset, offset + r_len
+                offset = r_end
+                if r_len == 0 or r_end <= start_pos or r_start >= end_pos:
+                    continue
+                local_start = max(0, start_pos - r_start)
+                local_end = min(r_len, end_pos - r_start)
+
+                current = run_el
+                # Split off the tail after the target range first.
+                if local_end < r_len:
+                    left, _right = _split_run(current, local_end)
+                    current = left
+                # Then split off the head before the target range.
+                if local_start > 0:
+                    _before, current = _split_run(current, local_start)
+                if current is not None:
+                    target_runs.append(current)
+
+            for run_el in target_runs:
+                rpr = _run_rpr(run_el)
+                _apply_char_props(
+                    rpr, bold=bold, italic=italic, underline=underline,
+                    color=color, font_size=font_size, font_name=font_name,
+                    highlight=highlight, strike=strike,
+                    superscript=superscript, subscript=subscript,
+                )
 
             doc.save(filename)
         return f"Text '{target_text}' formatted successfully in paragraph {paragraph_index}."
@@ -228,6 +442,21 @@ async def format_table(filename: str, table_index: int,
                 return f"Invalid table index. Document has {len(doc.tables)} tables (0-{len(doc.tables)-1})."
 
             table = doc.tables[table_index]
+
+            # Validate shading colors up front so a typo gives a clear error.
+            if shading:
+                rows = shading
+                if isinstance(shading, (list, tuple)) and shading and isinstance(shading[0], str):
+                    rows = [shading]
+                for row_colors in rows:
+                    if isinstance(row_colors, str) or not isinstance(row_colors, (list, tuple)):
+                        return f"Invalid shading '{row_colors}': expected a 2D list of colors [row][column]."
+                    for cell_color in row_colors:
+                        if cell_color is None or cell_color == "":
+                            continue
+                        if not isinstance(cell_color, str) or normalize_fill_color(cell_color) is None:
+                            return (f"Invalid cell shading color '{cell_color}'. "
+                                    f"Use a hex value like 'FFEB9C' or a color name like 'yellow'.")
 
             # Apply formatting
             success = apply_table_style(table, has_header_row or False, border_style, shading)

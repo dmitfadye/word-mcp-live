@@ -4,6 +4,7 @@ Table-related operations for Word Document Server.
 from docx.oxml.shared import OxmlElement, qn
 from docx.oxml.ns import nsdecls
 from docx.oxml import parse_xml
+from lxml import etree
 from docx.shared import RGBColor, Inches, Cm, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
@@ -87,20 +88,23 @@ def apply_table_style(table, has_header_row=False, border_style=None, shading=No
         
         # Apply cell shading if specified
         if shading:
+            # Accept both a 2D matrix [[row colors...], ...] and a flat list
+            # of colors for the first row (backwards compatibility).
+            if isinstance(shading, (list, tuple)) and shading and isinstance(shading[0], str):
+                shading = [shading]
             for i, row_colors in enumerate(shading):
                 if i >= len(table.rows):
                     break
+                if not isinstance(row_colors, (list, tuple)):
+                    continue
                 for j, color in enumerate(row_colors):
                     if j >= len(table.rows[i].cells):
                         break
-                    try:
-                        # Apply shading to cell
-                        cell = table.rows[i].cells[j]
-                        shading_elm = parse_xml(f'<w:shd {nsdecls("w")} w:fill="{color}"/>')
-                        cell._tc.get_or_add_tcPr().append(shading_elm)
-                    except:
-                        # Skip if color format is invalid
-                        pass
+                    if color is None or color == "":
+                        continue
+                    cell = table.rows[i].cells[j]
+                    if not set_cell_shading(cell, fill_color=color):
+                        return False
         
         return True
     except Exception:
@@ -142,13 +146,51 @@ def copy_table(source_table, target_doc):
     return new_table
 
 
+_TABLE_NAMED_COLORS = {
+    'red': 'FF0000', 'blue': '0000FF', 'green': '008000', 'yellow': 'FFFF00',
+    'black': '000000', 'gray': '808080', 'grey': '808080', 'white': 'FFFFFF',
+    'purple': '800080', 'orange': 'FFA500', 'magenta': 'FF00FF', 'cyan': '00FFFF',
+    'pink': 'FFC0CB', 'brown': 'A52A2A', 'navy': '000080', 'teal': '008080',
+    'olive': '808000', 'lime': '00FF00', 'maroon': '800000', 'silver': 'C0C0C0',
+    'gold': 'FFD700',
+}
+
+# Children of w:tcPr that must come after w:shd (ECMA-376 CT_TcPr sequence).
+_TCPR_AFTER_SHD = (
+    'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark',
+    'headers', 'cellIns', 'cellDel', 'cellMerge', 'tcPrChange',
+)
+
+
+def normalize_fill_color(fill_color):
+    """Normalize a color name/hex string/RGBColor to 6-digit hex, or None if invalid."""
+    if fill_color is None:
+        return None
+    if isinstance(fill_color, RGBColor):
+        return f"{fill_color[0]:02X}{fill_color[1]:02X}{fill_color[2]:02X}"
+    if isinstance(fill_color, str):
+        c = fill_color.strip()
+        if c.lower() in _TABLE_NAMED_COLORS:
+            return _TABLE_NAMED_COLORS[c.lower()]
+        h = c.lstrip('#')
+        if len(h) == 3:
+            h = ''.join(ch * 2 for ch in h)
+        if len(h) == 6:
+            try:
+                int(h, 16)
+                return h.upper()
+            except ValueError:
+                return None
+    return None
+
+
 def set_cell_shading(cell, fill_color=None, pattern="clear", pattern_color="auto"):
     """
     Apply shading/filling to a table cell.
     
     Args:
         cell: The table cell to format
-        fill_color: Background color (hex string like "FF0000" or RGBColor)
+        fill_color: Background color (hex string like "FF0000", color name, or RGBColor)
         pattern: Shading pattern ("clear", "solid", "pct10", "pct20", etc.)
         pattern_color: Pattern color for patterned fills
         
@@ -164,31 +206,28 @@ def set_cell_shading(cell, fill_color=None, pattern="clear", pattern_color="auto
         if existing_shd is not None:
             tc_pr.remove(existing_shd)
         
-        # Create shading element
-        shd_attrs = {
-            'w:val': pattern,
-            'w:color': pattern_color if pattern_color != "auto" else "auto"
-        }
+        # Create shading element via lxml (no string interpolation / escaping issues)
+        shading_elm = OxmlElement('w:shd')
+        shading_elm.set(qn('w:val'), str(pattern))
+        shading_elm.set(qn('w:color'), str(pattern_color) if pattern_color != "auto" else "auto")
         
         # Set fill color
         if fill_color:
-            if isinstance(fill_color, str):
-                # Hex color string - remove # if present
-                fill_color = fill_color.lstrip('#').upper()
-                if len(fill_color) == 6:  # Valid hex color
-                    shd_attrs['w:fill'] = fill_color
-            elif isinstance(fill_color, RGBColor):
-                # RGBColor object
-                hex_color = f"{fill_color.r:02X}{fill_color.g:02X}{fill_color.b:02X}"
-                shd_attrs['w:fill'] = hex_color
-        
-        # Build XML string
-        attr_str = ' '.join([f'{k}="{v}"' for k, v in shd_attrs.items()])
-        shd_xml = f'<w:shd {nsdecls("w")} {attr_str}/>'
-        
-        # Parse and append shading element
-        shading_elm = parse_xml(shd_xml)
-        tc_pr.append(shading_elm)
+            hex_color = normalize_fill_color(fill_color)
+            if hex_color is None:
+                return False
+            shading_elm.set(qn('w:fill'), hex_color)
+
+        # Insert in schema order: before noWrap/tcMar/textDirection/vAlign/hideMark...
+        insert_before = None
+        for child in tc_pr:
+            if etree.QName(child).localname in _TCPR_AFTER_SHD:
+                insert_before = child
+                break
+        if insert_before is not None:
+            insert_before.addprevious(shading_elm)
+        else:
+            tc_pr.append(shading_elm)
         
         return True
         

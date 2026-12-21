@@ -373,7 +373,7 @@ def register_tools():
         ),
     )
     def search_and_replace(filename: str, find_text: str, replace_text: str):
-        """Search for text and replace all occurrences."""
+        """Search for text and replace all occurrences (also across runs, skipping TOC)."""
         return content_tools.search_and_replace(filename, find_text, replace_text)
     
     # Format tools (styling, text formatting, etc.)
@@ -403,10 +403,13 @@ def register_tools():
     )
     def format_text(filename: str, paragraph_index: int, start_pos: int, end_pos: int,
                    bold: bool = None, italic: bool = None, underline: bool = None,
-                   color: str = None, font_size: int = None, font_name: str = None):
+                   color: str = None, font_size: int = None, font_name: str = None,
+                   highlight: str = None, strike: bool = None,
+                   superscript: bool = None, subscript: bool = None):
         return format_tools.format_text(
             filename, paragraph_index, start_pos, end_pos, bold, italic,
-            underline, color, font_size, font_name
+            underline, color, font_size, font_name,
+            highlight, strike, superscript, subscript
         )
     
     @mcp.tool(
@@ -417,8 +420,12 @@ def register_tools():
         ),
     )
     def format_table(filename: str, table_index: int, has_header_row: bool = None,
-                    border_style: str = None, shading: list[str] = None):
-        """Format a table with borders, shading, and structure."""
+                    border_style: str = None, shading: list[list[str]] = None):
+        """Format a table with borders, shading, and structure.
+
+        shading: 2D list of cell background colors indexed [row][column]
+                 (hex like "FFEB9C" or color names like "yellow").
+        """
         return format_tools.format_table(filename, table_index, has_header_row, border_style, shading)
     
     # New table cell shading tools
@@ -529,7 +536,7 @@ def register_tools():
         ),
     )
     def protect_document(filename: str, password: str):
-        """Add password protection to a Word document."""
+        """Encrypt a Word document with a real Office password."""
         return protection_tools.protect_document(filename, password)
     
     @mcp.tool(
@@ -540,7 +547,7 @@ def register_tools():
         ),
     )
     def unprotect_document(filename: str, password: str):
-        """Remove password protection from a Word document."""
+        """Remove password encryption or a Word editing restriction."""
         return protection_tools.unprotect_document(filename, password)
     
     # Footnote tools
@@ -552,7 +559,7 @@ def register_tools():
         ),
     )
     def add_footnote_to_document(filename: str, paragraph_index: int, footnote_text: str):
-        """Add a footnote to a specific paragraph in a Word document."""
+        """Add a real Word footnote at the end of a specific paragraph."""
         return footnote_tools.add_footnote_to_document(filename, paragraph_index, footnote_text)
     
     @mcp.tool(
@@ -564,8 +571,7 @@ def register_tools():
     )
     def add_footnote_after_text(filename: str, search_text: str, footnote_text: str,
                                output_filename: str = None):
-        """Add a footnote after specific text with proper superscript formatting.
-        This enhanced function ensures footnotes display correctly as superscript."""
+        """Add a real footnote immediately after specific text (stored in footnotes.xml)."""
         return footnote_tools.add_footnote_after_text(filename, search_text, footnote_text, output_filename)
     
     @mcp.tool(
@@ -577,8 +583,7 @@ def register_tools():
     )
     def add_footnote_before_text(filename: str, search_text: str, footnote_text: str,
                                 output_filename: str = None):
-        """Add a footnote before specific text with proper superscript formatting.
-        This enhanced function ensures footnotes display correctly as superscript."""
+        """Add a real footnote immediately before specific text (stored in footnotes.xml)."""
         return footnote_tools.add_footnote_before_text(filename, search_text, footnote_text, output_filename)
     
     @mcp.tool(
@@ -590,8 +595,7 @@ def register_tools():
     )
     def add_footnote_enhanced(filename: str, paragraph_index: int, footnote_text: str,
                              output_filename: str = None):
-        """Enhanced footnote addition with guaranteed superscript formatting.
-        Adds footnote at the end of a specific paragraph with proper style handling."""
+        """Add a real footnote at the end of a paragraph, optionally saving to a copy."""
         return footnote_tools.add_footnote_enhanced(filename, paragraph_index, footnote_text, output_filename)
     
     @mcp.tool(
@@ -601,9 +605,21 @@ def register_tools():
             destructiveHint=False,
         ),
     )
-    def add_endnote_to_document(filename: str, paragraph_index: int, endnote_text: str):
-        """Add an endnote to a specific paragraph in a Word document."""
-        return footnote_tools.add_endnote_to_document(filename, paragraph_index, endnote_text)
+    def add_endnote_to_document(filename: str, paragraph_index: int, endnote_text: str,
+                                output_filename: str = None):
+        """Add a real Word endnote at the end of a specific paragraph."""
+        return footnote_tools.add_endnote_to_document(filename, paragraph_index, endnote_text, output_filename)
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Convert Footnotes to Endnotes",
+            readOnlyHint=False,
+            destructiveHint=True,
+        ),
+    )
+    def convert_footnotes_to_endnotes_in_document(filename: str):
+        """Convert all real footnotes in a document to real endnotes."""
+        return footnote_tools.convert_footnotes_to_endnotes_in_document(filename)
     
     @mcp.tool(
         annotations=ToolAnnotations(
@@ -644,12 +660,30 @@ def register_tools():
     )
     def add_footnote_robust(filename: str, search_text: str = None,
                            paragraph_index: int = None, footnote_text: str = "",
-                           validate_location: bool = True, auto_repair: bool = False):
+                           validate_location: bool = True, auto_repair: bool = False,
+                           output_filename: str = None):
         """Add footnote with robust validation and Word compliance.
         This is the production-ready version with comprehensive error handling."""
         return footnote_tools.add_footnote_robust_tool(
             filename, search_text, paragraph_index, footnote_text,
-            validate_location, auto_repair
+            validate_location, auto_repair, output_filename
+        )
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Add Endnote Robust",
+            readOnlyHint=False,
+            destructiveHint=False,
+        ),
+    )
+    def add_endnote_robust(filename: str, search_text: str = None,
+                           paragraph_index: int = None, endnote_text: str = "",
+                           validate_location: bool = True, auto_repair: bool = False,
+                           output_filename: str = None):
+        """Add a real endnote with robust validation and optional copy output."""
+        return footnote_tools.add_endnote_robust_tool(
+            filename, search_text, paragraph_index, endnote_text,
+            validate_location, auto_repair, output_filename
         )
     
     @mcp.tool(
@@ -665,16 +699,54 @@ def register_tools():
     
     @mcp.tool(
         annotations=ToolAnnotations(
+            title="Validate Endnotes",
+            readOnlyHint=True,
+        ),
+    )
+    def validate_document_endnotes(filename: str):
+        """Validate all endnotes in document for coherence and compliance."""
+        return footnote_tools.validate_endnotes_tool(filename)
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
             title="Delete Footnote Robust",
             destructiveHint=True,
         ),
     )
     def delete_footnote_robust(filename: str, footnote_id: int = None,
-                              search_text: str = None, clean_orphans: bool = True):
+                              search_text: str = None, clean_orphans: bool = True,
+                              output_filename: str = None):
         """Delete footnote with comprehensive cleanup and orphan removal.
         Ensures complete removal from document.xml, footnotes.xml, and relationships."""
         return footnote_tools.delete_footnote_robust_tool(
-            filename, footnote_id, search_text, clean_orphans
+            filename, footnote_id, search_text, clean_orphans, output_filename
+        )
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Delete Endnote",
+            destructiveHint=True,
+        ),
+    )
+    def delete_endnote_from_document(filename: str, endnote_id: int = None,
+                                     search_text: str = None, output_filename: str = None):
+        """Delete a real endnote by ID or by searching for nearby text."""
+        return footnote_tools.delete_endnote_from_document(
+            filename, endnote_id, search_text, output_filename
+        )
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Delete Endnote Robust",
+            destructiveHint=True,
+        ),
+    )
+    def delete_endnote_robust(filename: str, endnote_id: int = None,
+                              search_text: str = None, clean_orphans: bool = True,
+                              output_filename: str = None):
+        """Delete an endnote with orphan cleanup and structured details."""
+        return footnote_tools.delete_endnote_robust_tool(
+            filename, endnote_id, search_text, clean_orphans, output_filename
         )
     
     # Extended document tools
@@ -740,7 +812,7 @@ def register_tools():
         ),
     )
     def replace_block_between_manual_anchors(filename: str, start_anchor_text: str, new_paragraphs: list[str], end_anchor_text: str = None, match_fn: str = None, new_paragraph_style: str = None):
-        """Replace all content between start_anchor_text and end_anchor_text (or next logical header if not provided)."""
+        """Replace all content between start/end anchor paragraphs (or next heading/visually distinct paragraph if end_anchor_text omitted). match_fn may be a regex string applied to both anchors."""
         return replace_block_between_manual_anchors_tool(filename, start_anchor_text, new_paragraphs, end_anchor_text, match_fn, new_paragraph_style)
 
     # Comment tools
@@ -1863,7 +1935,7 @@ def register_tools():
         header_alignment: str = "center",
         footer_alignment: str = "center",
     ):
-        """Add header and/or footer text to a document section."""
+        """Set header/footer text without deleting existing fields or drawings."""
         return layout_tools.add_header_footer(
             filename, section_index, header_text, footer_text,
             header_alignment, footer_alignment,
@@ -1971,7 +2043,7 @@ def register_tools():
         ),
     )
     def merge_documents(target_filename: str, source_filenames: list[str], add_page_breaks: bool = True):
-        """Merge multiple Word documents into a single target document."""
+        """Merge Word documents preserving formatting, images, links and notes."""
         return document_tools.merge_documents(target_filename, source_filenames, add_page_breaks)
 
     @mcp.tool(
@@ -1981,7 +2053,7 @@ def register_tools():
         ),
     )
     def add_restricted_editing(filename: str, password: str, editable_sections: list[str]):
-        """Add restricted editing to a document, allowing editing only in specified sections."""
+        """Add a real Word read-only editing restriction (w:documentProtection)."""
         return protection_tools.add_restricted_editing(filename, password, editable_sections)
 
     @mcp.tool(
@@ -1991,7 +2063,7 @@ def register_tools():
         ),
     )
     def add_digital_signature(filename: str, signer_name: str, reason: str = None):
-        """Add a digital signature to a Word document."""
+        """Add a visible signature block and store its SHA-256 package hash."""
         return protection_tools.add_digital_signature(filename, signer_name, reason)
 
     @mcp.tool(
@@ -2001,7 +2073,7 @@ def register_tools():
         ),
     )
     def verify_document(filename: str, password: str = None):
-        """Verify document protection and/or digital signature."""
+        """Verify encryption, documentProtection, or a stored signature."""
         return protection_tools.verify_document(filename, password)
 
 
